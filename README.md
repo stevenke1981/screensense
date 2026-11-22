@@ -63,7 +63,9 @@ Neither install script starts the daemon, edits an AI tool's configuration or en
 
 ## Optional desktop GUI
 
-The source tree includes an optional Slint desktop control window (a small window that minimises to the notification area; see [docs/GUI.md](docs/GUI.md)). The Windows installer contains it. Build and open it from source with Rust 1.92 or newer:
+![ScreenSense, Traditional Chinese](docs/images/overview-zh.png)
+
+The source tree includes a Slint desktop window (a small window that minimises to the notification area; see [docs/GUI.md](docs/GUI.md)). The Windows installer contains it. Opening it on a fresh profile starts a short first-run guide: what is recorded and what never is, which programs to record, whether text recognition works, and which AI tools to connect. Every answer can be changed later, and the guide writes nothing until you confirm. Build and open it from source with Rust 1.92 or newer:
 
 ```sh
 cargo run --locked -j1 -p screensense-gui
@@ -71,7 +73,7 @@ cargo run --locked -j1 -p screensense-gui
 cargo run --locked -j1 -p screensense-gui -- --lang en
 ```
 
-Opening the GUI accesses local configuration and opens the local store; it does not start the daemon, capture the screen, call an analyzer, or manage network connections. The five pages show status, real history counts, platform/configuration capabilities, editable TOML preferences, read-only diagnostics, and confirmed cleanup actions. The GUI does not display stored screen-history text. Invalid configuration blocks capture and analysis and hides counts.
+Opening the GUI accesses local configuration and opens the local store; it does not start the daemon or capture the screen. The eight pages show status and real history counts, a browsable history of what was on screen (already-masked text only, with search, filters, per-record and per-program deletion, and export to JSON or Markdown), the privacy rule editor with a live preview of what a sample text would be stored as, scheduled pauses, retention limits, the local text-recognition and capture capabilities, an Agents page that connects Claude Code, Codex CLI, Gemini CLI or OpenCode after previewing the exact change and backing the file up, settings, read-only diagnostics, and confirmed cleanup actions. The only network call the window ever makes is the update check, which asks GitHub Releases for the newest tag and never downloads or runs anything. Invalid configuration blocks capture and analysis and hides counts.
 
 If stored history was recorded under different privacy rules, the GUI marks cleanup pending, hides the history counts and cached sensor notes, and keeps daemon/pause/stop status visible. Refreshing the GUI does not delete data. The Stored data page's **Review cleanup** action opens an explicit confirmation naming conflicting history and all stored analysis results for permanent deletion; confirming it preserves pause and stop controls. A language-only save does not clear history or insights. A save that changes privacy rules performs cleanup only after the validated config has been atomically replaced and the save consequences confirmed. If the previous TOML cannot be parsed, saving does not infer a privacy change or delete data; review cleanup separately afterward.
 

@@ -5,7 +5,7 @@ param(
     [Parameter(Mandatory=$true)][ValidatePattern('^ScreenSense\.fixture\.[0-9a-f-]{36}$')][string]$FixtureAppId,
     [Parameter(Mandatory=$true)][ValidatePattern('^[0-9a-f]{40}$')][string]$ExpectedCommit,
     [string]$Python = 'python',
-    [ValidatePattern('^[0-9]+\.[0-9]+\.[0-9]+$')][string]$ExpectedCliVersion = '0.2.0'
+    [ValidatePattern('^[0-9]+\.[0-9]+\.[0-9]+$')][string]$ExpectedCliVersion = '0.3.0'
 )
 $ErrorActionPreference = 'Stop'
 $repo = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))

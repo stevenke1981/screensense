@@ -3863,7 +3863,7 @@ checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
 
 [[package]]
 name = "screensense"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -3878,7 +3878,7 @@ dependencies = [
 
 [[package]]
 name = "screensense-core"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "chrono",
  "regex",
@@ -3895,7 +3895,7 @@ dependencies = [
 
 [[package]]
 name = "screensense-gui"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -3911,7 +3911,7 @@ dependencies = [
 
 [[package]]
 name = "screensense-platform"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "thiserror 2.0.21",
  "windows 0.61.3",

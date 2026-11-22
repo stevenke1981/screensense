@@ -6,7 +6,7 @@ The references are GNOME's [Header Bars](https://developer.gnome.org/hig/pattern
 
 ## Ten design axioms
 
-1. **Use a calm shell.** A 44 px title bar (logo, name, language, refresh, keep-on-top, minimise to tray, close), a status card with the pause controls, three stored-history numbers, a five-tab segmented control and the scrollable page.
+1. **Use a calm shell.** A 44 px title bar (logo, name, language, refresh, keep-on-top, minimise to tray, close), a status card with the pause controls, three stored-history numbers, an eight-tab segmented control and the scrollable page.
 2. **Group related content.** Place related status and preference rows in white, lightly bordered boxed groups. Use semantic sections and headings instead of a wall of independent cards.
 3. **Let language and system fonts lead.** Default to Traditional Chinese and provide an English switch. Use a system sans-serif; on Windows prefer Microsoft JhengHei UI for CJK text. Keep labels plain and short.
 4. **Reserve one accent.** Use a single blue accent for primary actions, selection, and focus. Use semantic colors for warning, blocked/error, and running states; do not use color alone to communicate state.

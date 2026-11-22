@@ -5,16 +5,16 @@
   #error OutputDir is required
 #endif
 #ifndef AppVersion
-  #define AppVersion "0.2.0"
+  #define AppVersion "0.3.0"
 #endif
 #ifndef VersionNumber
-  #define VersionNumber "0.2.0.0"
+  #define VersionNumber "0.3.0.0"
 #endif
 #ifndef AppIdentifier
   #define AppIdentifier "ScreenSense.917fbe92-1d22-4f87-af47-e143e7eca3dd"
 #endif
 #ifndef InstallerStem
-  #define InstallerStem "ScreenSense-0.2.0-windows-x64-setup"
+  #define InstallerStem "ScreenSense-0.3.0-windows-x64-setup"
 #endif
 
 [Setup]

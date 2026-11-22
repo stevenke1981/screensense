@@ -25,13 +25,63 @@ Only one window runs per user session. It holds the named mutex `ScreenSenseGui-
 
 The icons are SVG files in `crates/gui/ui/icons`; the installer icon `packaging/windows/screensense.ico` is rendered from `logo.svg`.
 
-## The five pages
+Every label comes from `crates/core/src/strings.rs`. The GUI's `build.rs` reads
+that table and generates `strings.slint` (one `out property <int>` per key) and
+`string_keys.rs`; Rust fills `AppWindow.texts` with the text in the chosen
+language, and the Slint file only refers to `Str.<key>`. The Slint file therefore
+contains no English or Chinese of its own, a translation is a one-file change, and
+`--verify-ui` compares every drawn slot against the table.
+
+The window writes a local error log to `<data>/crash.log`: fixed event names plus
+a detail whose values have been removed (quoted strings, whole paths, long tokens
+and all non-ASCII text), rotating at 256 KiB. It is designed to be attachable to a
+bug report without carrying anything from the screen.
+
+## The first-run guide
+
+![The first-run guide](images/wizard-welcome.png)
+
+On a fresh profile the window opens the first-run guide: welcome, what is
+recorded and what never is, a per-program choice (the programs with a window right
+now, names only), a text-recognition check, the AI tools found on the machine, and
+a summary. Any step can be skipped; the guide writes nothing itself and puts its
+answers through the same validated, atomic, confirmed save as the Privacy page.
+"Full" adds no rule at all, and a program the configuration already restricts is
+shown with that restriction, because rules are additive. The guide can be run
+again from Settings.
+
+## The eight pages
+
+| | |
+|---|---|
+| ![Overview, Traditional Chinese](images/overview-zh.png) | ![Overview, English](images/overview-en.png) |
+| ![History](images/history-en.png) | ![Privacy rules](images/privacy-zh.png) |
+| ![Agents](images/agents-en.png) | ![Settings](images/settings-en.png) |
+
+These are the PNGs the verification run renders (`screensense-gui --verify-ui`),
+so they are the real window rather than drawings of it.
 
 1. **Overview** shows whether privacy settings are usable, daemon/stop/pause state, capture and analysis configuration, backend capability, and real history counts. It has explicit Pause and Clear pause controls. It never displays captured text or image content. Invalid config/privacy rules block capture and analysis and hide counts. If stored history has a different privacy-rule hash, the snapshot reports `policy_pending`, hides history counts and cached heartbeat notes, but still reports daemon state accurately. Refresh does not purge this data.
-2. **Capture & analysis** displays backend and capture capability, the OCR engine reported by the sensor, image-retention configuration, and analyzer model configuration. It is a configuration/status view, not a capture test, and does not show screen contents.
-3. **Preferences** edits the actual TOML file. Validate checks the draft without writing it; Save opens a consequence/activation confirmation and writes only a valid, usable configuration. The editor keeps invalid source text editable. It detects unreadable or externally changed config, refuses to overwrite a symlink, and requires reload before saving after an external change. A language-only or other non-privacy save does not purge history or insights. The save compares the edited privacy policy with the current config policy; only a confirmed privacy-policy change triggers cleanup, and only after atomic config replacement succeeds. If the previous TOML cannot be parsed, save does not infer a policy change or automatically delete data; pending cleanup remains a separate, confirmed action.
-4. **Diagnostics** reports version, sensor heartbeat/process status, stop request, configuration validity, local paths, and known errors. Its checks do not inspect the foreground window, capture a screen, or probe an analyzer.
-5. **Stored data** shows aggregate counts and a confirmed **Clear all history** action. When `policy_pending` is true, it also offers **Review cleanup**. That confirmation names conflicting history and all stored analysis results for permanent deletion; explicit confirmation is required. The cleanup preserves pause and stop controls. **Clear all history** remains a separate action that also retains configuration and sensitive-window marks. Neither action promises forensic erasure from backups or storage media.
+2. **History** shows what was on screen: a search box (over already-redacted text
+   only), a program filter, a time range and a virtualised list with "load more".
+   Each row can be deleted, each program's records can be deleted as a group, and
+   the current filter can be exported to JSON or Markdown. Rows the current rules
+   no longer allow are not shown; unusable rules show nothing.
+3. **Capture & analysis** displays backend and capture capability, the OCR engine reported by the sensor, image-retention configuration, and analyzer model configuration. It is a configuration/status view, not a capture test, and does not show screen contents.
+4. **Privacy** holds the rule editor (four rule kinds, a replacement, a
+   "drop the whole frame" switch and a live preview of what a sample text would be
+   stored as), the configured rules with a remove button, the scheduled pauses, the
+   retention limits, and a link to the TOML file. The raw TOML editor itself is on
+   the Settings page. Validate checks the draft without writing it; Save opens a consequence/activation confirmation and writes only a valid, usable configuration. The editor keeps invalid source text editable. It detects unreadable or externally changed config, refuses to overwrite a symlink, and requires reload before saving after an external change. A language-only or other non-privacy save does not purge history or insights. The save compares the edited privacy policy with the current config policy; only a confirmed privacy-policy change triggers cleanup, and only after atomic config replacement succeeds. If the previous TOML cannot be parsed, save does not infer a policy change or automatically delete data; pending cleanup remains a separate, confirmed action.
+5. **Agents** lists Claude Code, Codex CLI, Gemini CLI and OpenCode with their
+   state, previews the exact entry before writing it, backs the file up first,
+   restores the newest backup, disconnects, and tests the connection by starting a
+   real `screensense mcp` process.
+6. **Settings** edits the theme, the sign-in behaviour and the raw TOML file,
+   checks for a newer release, and re-opens the guide. The update check asks GitHub
+   Releases for the newest tag and nothing else.
+7. **Diagnostics** reports version, sensor heartbeat/process status, stop request, configuration validity, local paths, and known errors. Its checks do not inspect the foreground window, capture a screen, or probe an analyzer.
+8. **Stored data** shows aggregate counts and a confirmed **Clear all history** action. When `policy_pending` is true, it also offers **Review cleanup**. That confirmation names conflicting history and all stored analysis results for permanent deletion; explicit confirmation is required. The cleanup preserves pause and stop controls. **Clear all history** remains a separate action that also retains configuration and sensitive-window marks. Neither action promises forensic erasure from backups or storage media.
 
 The overview is refreshed every two seconds while the window is idle. Snapshot reads compare the current privacy rules with the stored rules hash; they never run cleanup. When cleanup is pending, history counts and cached heartbeat notes are withheld while daemon, pause, and stop state remain independently visible. Cleanup requires the explicit **Review cleanup** confirmation. Database and filesystem operations run on one worker thread. Each user action receives a monotonically increasing epoch; a reply from an older request is discarded so it cannot overwrite newer UI state. Failed or unusable snapshots clear displayed counts rather than leaving older counts visible. Save uses a SQLite immediate-transaction privacy fence to advance the work generation without deleting rows; a failed config-file replacement rolls back the fence and preserves the previous history. A successful privacy-changing save replaces the config first, then performs the confirmed cleanup. If cleanup fails, views remain hidden until cleanup succeeds.
 

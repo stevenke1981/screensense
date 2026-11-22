@@ -4,6 +4,105 @@ All notable changes to this project are documented in this file. The format
 follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the
 project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## 0.3.0
+
+Release version: `0.3.0` (tag target: `v0.3.0`). Not yet published: publishing is
+the owner's decision (see [docs/ROADMAP-PRO.md](docs/ROADMAP-PRO.md)).
+
+ScreenSense 0.3.0 turns the optional control window into the front end of the
+program: a first-run guide, a browsable history, a privacy rule editor, agent
+connection and settings, all with the privacy rules of 0.2.0 unchanged.
+
+### Added
+
+- **First-run guide** (`crates/gui/src/wizard.rs`, six steps): welcome, what is
+  recorded and what never is, a per-program choice, a text-recognition check, an
+  agent connection step and a summary. Skippable at any point, re-openable from
+  Settings. It writes nothing itself: the answers become `edit::Edit` values saved
+  through the same validated, atomic, confirmed path as the Privacy page.
+  "Full" writes no rule; "Title only" and "Not at all" add to the additive lists.
+  A program the configuration already restricts is shown with that restriction.
+- **History page**: search over already-redacted text, a program filter, a time
+  range, `(ts, id)` paging through a virtualised list, "load more", delete one
+  record, delete everything from one program, and export to JSON or Markdown. Each
+  row is re-checked against the current rules before it is shown.
+- **Privacy rule editor** with a live preview of what a sample text would be
+  stored as, four rule kinds, a "drop the whole frame" switch, and removal that
+  removes what the list showed.
+- **Scheduled pauses** (`[privacy] schedule`): `HH:MM`–`HH:MM` windows with
+  optional weekdays, including windows across midnight. A schedule only pauses: it
+  never writes `control.paused_until`, cannot shorten a manual pause, and is
+  outside `rules_hash`, so adding one purges no history.
+- **Retention settings** in the window, applied with an immediate sweep.
+- **Agents page**: Claude Code, Codex CLI, Gemini CLI and OpenCode with their
+  state, the exact entry previewed before writing, a backup before writing,
+  restore of the newest backup (itself reversible), disconnect, and a connection
+  test that starts a real `screensense mcp` and counts its tools.
+- **Settings page**: theme, sign-in behaviour, the update check and a way to run
+  the guide again. The update check asks GitHub Releases for the newest tag only;
+  it never downloads or runs anything, and it is the only network call in the
+  workspace.
+- **A local error log** (`<data>/crash.log`) for the window: fixed event names
+  plus a detail that has had its values removed (quoted strings, whole paths, long
+  tokens and all non-ASCII text), rotating at 256 KiB. It cannot carry screen
+  content by construction.
+- `docs/PERFORMANCE.md` with measured cost: away 0.00 % of one core and 24.9 MB,
+  steady 1.0 % and 43.8 MB, worst case 35 % and 44.4 MB, with the script that
+  produced the numbers.
+- `platform::running_apps()`: the programs with a window right now
+  (`EnumWindows` on Windows, `_NET_CLIENT_LIST` on X11), names only.
+- `store::frames_page_filtered`, `frames_count`, `frames_apps`, `forget_app`,
+  `errors_count_for_app`.
+- `edit` (comment-preserving configuration edits: apps, title patterns, text
+  rules, schedules, retention, language, images) and `strings` (the interface
+  string table) in `screensense-core`.
+
+### Changed
+
+- The window has eight pages: Overview, History, Capture, Privacy, Agents,
+  Settings, Diagnose and Data. The raw TOML editor moved to Settings; the rule
+  editor, schedule and retention are on Privacy.
+- Every interface string comes from `crates/core/src/strings.rs`. The GUI's build
+  script generates the Slint bridge from that table, so the Slint file contains no
+  user-visible text and a translation is a one-file change.
+- `screensense-gui --verify-ui` / `--verify-native` render 21 screenshots
+  (both languages, every page, all six guide steps) and check the string table
+  against the window, history paging/search/deletion/export, the privacy editor
+  and schedule, agent install/restore/removal and the live MCP connection test.
+  The update check runs only with `SCREENSENSE_VERIFY_NETWORK=1`.
+
+### Fixed
+
+- **`daemon start` could hang its caller on Windows.** The detached daemon
+  inherited every inheritable handle of the process that started it, including a
+  pipe a shell or agent had opened to read its output, so the caller never saw
+  end-of-file. It is now created with `CreateProcessW` and an explicit
+  `PROC_THREAD_ATTRIBUTE_HANDLE_LIST` naming only its three standard handles.
+  `crates/platform/tests/detached_stdio.rs` fails on the old behaviour and passes
+  in about 14 ms on the new one.
+- `max_images_mb` was written as a float by the settings editor, which made the
+  whole configuration unreadable; it is an integer setting and is written as one.
+- Removing a text rule matched a differently rendered string than the list showed.
+- An action that changed several settings at once failed on its second write
+  because the editor's baseline was stale.
+- `cargo clippy` on clippy 1.99 flagged a `const` thread-local initialiser as
+  "not const"; the workspace documents the allowance.
+
+### Verification
+
+Linux X11 end-to-end, the Windows fixture tests and the GUI verification keep the
+coverage described in [docs/GUI.md](docs/GUI.md) and
+[docs/WINDOWS-VERIFICATION.md](docs/WINDOWS-VERIFICATION.md). New in 0.3.0:
+
+- Windows 11 x64, 144 DPI: `cargo test --workspace` (100 CLI unit, 38 CLI
+  integration, 382 core, 65 GUI and 32 platform tests), both opt-in native Windows
+  fixtures, `doctor --capture` against an owned fixture window, a full sensor run
+  against an owned fixture window (`scripts/verify-daemon.ps1`), the installer
+  script's uninstall question, and the measured performance above.
+- The Windows capture/OCR checks still cover only synthetic, process-owned
+  windows. Real applications, private-browser UI Automation, toast notifications
+  and a live agent session remain unverified (see `docs/WINDOWS-VERIFICATION.md`).
+
 ## 0.2.0
 
 Release version: `0.2.0` (tag target: `v0.2.0`).

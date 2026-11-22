@@ -27,7 +27,7 @@ Rules that hold for every phase (from [DESIGN.md](DESIGN.md) and
 | 4. One-click agent integration | done |
 | 5. Privacy and security hardening | done |
 | 6. Professional quality | done |
-| 7. Release quality | planned |
+| 7. Release quality | done |
 | 8. Optional extras | planned |
 
 ## Decisions the user has to make
@@ -323,11 +323,37 @@ scheme only; applying the stored choice is phase 8 work.
 
 ## Phase 7 — Release quality
 
-Planned work:
+Done:
 
-- Inno Setup installer with upgrade/uninstall data choices and start-at-sign-in.
-- Update check against GitHub Releases that never downloads or runs anything.
-- README and manual screenshots, CHANGELOG 0.3.0, and CI kept green.
+- **Installer**: the per-user Inno Setup installer keeps its start-at-sign-in task
+  (GUI only, never the daemon). New: on uninstall it asks whether to keep the
+  recorded history, configuration and logs, defaulting to *keep* so a reinstall
+  does not silently lose data, and naming exactly what the delete choice removes.
+  There is still no `[UninstallRun]` and no `[UninstallDelete]`; the only deletion
+  is that confirmed question. An upgrade keeps the data because nothing about the
+  data paths is touched.
+- **Version 0.3.0** across the workspace, the installer defines, the packaging and
+  installer-verification scripts, and the install readme.
+- **Update check**: `appdata::check_update` asks
+  `https://api.github.com/repos/stevenke1981/screensense/releases/latest` for the
+  newest tag and compares it numerically (`0.10.0` is newer than `0.9.0`). Nothing
+  is downloaded, written or run. It uses the platform's own HTTP client
+  (PowerShell on Windows, `curl` elsewhere) because the workspace deliberately
+  links no TLS stack; verified against the real API with
+  `SCREENSENSE_VERIFY_NETWORK=1`.
+- **Docs and screenshots**: `docs/images/` holds seven of the PNGs the
+  verification run renders, and they are embedded in `README.md`,
+  `README.zh-TW.md` and `docs/GUI.md` — the images are the real window, produced
+  by `--verify-ui`, not drawings. `CHANGELOG.md` has the 0.3.0 entry;
+  `docs/GUI.md`, `docs/GUI-DESIGN.md` and both READMEs describe the eight pages
+  and the guide.
+- **CI**: the Windows job gained a step for `detached_stdio` (a `harness = false`
+  binary reports through its exit status, so it needs its own step). The GUI
+  artifacts already upload every PNG in the fixture directory, so the new pages
+  are captured without another step.
+
+Not done, because it needs the owner: signing the binaries, pushing a tag, and
+publishing a release.
 
 ## Phase 8 — Optional extras
 

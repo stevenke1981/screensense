@@ -1,4 +1,4 @@
-ScreenSense 0.2.0 for Windows x64
+ScreenSense 0.3.0 for Windows x64
 
 This installer contains matching CLI (screensense.exe) and GUI
 (screensense-gui.exe) binaries built from the source commit recorded in
@@ -20,11 +20,14 @@ Start ScreenSense from the Start Menu or run screensense-gui.exe. The CLI is
 screensense.exe. Start recording only when you explicitly choose to use the
 existing CLI workflow and have reviewed your privacy configuration.
 
-Uninstall removes installed program files, shortcuts and the optional Run value. It preserves user
-configuration and recorded data. Default data: %LOCALAPPDATA%\screensense.
-Default configuration: %APPDATA%\screensense\config.toml. Uninstall is not a
-data wipe. Close any separately started ScreenSense CLI daemon before an upgrade or
-uninstall; this installer does not force-close processes.
+Uninstall removes installed program files, shortcuts and the optional Run value.
+It then asks whether to keep your recorded history, configuration and logs: the
+default is to keep them, so a later install uses them again. Choosing to delete
+removes %LOCALAPPDATA%\screensense (history, masked images, logs, privacy marks)
+and %APPDATA%\screensense (configuration). That deletion is not a forensic erase;
+backups and storage media are not covered. Close any separately started
+ScreenSense CLI daemon before an upgrade or uninstall; this installer does not
+force-close processes.
 
 GUI and Slint: GPL-3.0-only. CLI/core/platform: MIT. Original per-package
 dependency license texts and notices are in licenses/dependencies.
