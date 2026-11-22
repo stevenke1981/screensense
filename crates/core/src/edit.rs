@@ -45,10 +45,14 @@ pub enum Edit {
     Language(String),
     /// Set `capture.keep_images`.
     KeepImages(bool),
-    /// Add or replace a scheduled-pause entry.
+    /// Replace a scheduled-pause list completely.
     Schedule(Vec<Schedule>),
-    /// Remove one scheduled-pause entry by index.
-    RemoveSchedule(usize),
+    /// Replace a `[privacy]` list completely. Used for removal, which is "the
+    /// list without this entry"; keeping it a single operation means a removal is
+    /// as atomic and as previewable as an addition.
+    ReplaceList { field: String, values: Vec<String> },
+    /// Replace the user's text rules completely (they are tables, not strings).
+    RedactRules(Vec<crate::config::RedactRule>),
 }
 
 /// One recurring pause window, stored under `[privacy.schedule]`.
@@ -319,11 +323,63 @@ fn apply_one(
             );
             changes.push(format!("privacy.schedule = {} entries", entries.len()));
         }
-        Edit::RemoveSchedule(_) => {
-            // Handled by the caller, which rewrites the whole list.
-            return Err(EditError::Invalid(
-                "RemoveSchedule is applied through Edit::Schedule".into(),
-            ));
+        Edit::RedactRules(rules) => {
+            for rule in rules {
+                clean_pattern(&rule.pattern)?;
+            }
+            let table = section(doc, "privacy")?;
+            let mut array = toml_edit::Array::new();
+            for rule in rules {
+                let parsed: toml_edit::Value = format!(
+                    "{{ pattern = {}, replace = {}, hard = {} }}",
+                    toml_edit::Value::from(rule.pattern.as_str()),
+                    toml_edit::Value::from(rule.replace.as_str()),
+                    rule.hard
+                )
+                .parse()
+                .map_err(|e: toml_edit::TomlError| EditError::Parse(e.to_string()))?;
+                array.push(parsed);
+            }
+            let item = toml_edit::Item::Value(toml_edit::Value::Array(array));
+            if table.get("redact").map(|i| i.to_string()) != Some(item.to_string()) {
+                table.insert("redact", item);
+                changes.push(format!("privacy.redact = {} rules", rules.len()));
+            }
+        }
+        Edit::ReplaceList { field, values } => {
+            let table = section(doc, "privacy")?;
+            if field == "schedule" {
+                // Handled by `Edit::Schedule`: a schedule entry is a table, not a
+                // string, so it cannot travel through a string list.
+                return Err(EditError::Invalid(
+                    "a schedule is replaced with Edit::Schedule".into(),
+                ));
+            }
+            // A field that holds patterns must be validated as patterns; an app
+            // list is validated as names. Guessing from the value would let `[`
+            // through as an "app name", which then makes every privacy rule
+            // unusable when the file is next read.
+            let patterns = matches!(
+                field.as_str(),
+                "hidden_title_regex"
+                    | "title_only_title_regex"
+                    | "sensitive_text_regex"
+                    | "hidden_path_regex"
+            );
+            let mut array = toml_edit::Array::new();
+            for value in values {
+                if patterns {
+                    clean_pattern(value)?;
+                } else {
+                    clean_app(value)?;
+                }
+                array.push(value.as_str());
+            }
+            let item = toml_edit::Item::Value(toml_edit::Value::Array(array));
+            if table.get(field).map(|i| i.to_string()) != Some(item.to_string()) {
+                table.insert(field, item);
+                changes.push(format!("privacy.{field} = {} entries", values.len()));
+            }
         }
     }
     Ok(())
@@ -511,6 +567,112 @@ hidden_apps = ["bank.exe"]
             "the older, more restrictive entry must not linger: {}",
             out.text
         );
+    }
+
+    #[test]
+    fn a_list_can_be_replaced_to_remove_one_entry() {
+        let start = apply(
+            "",
+            &[
+                Edit::TitleOnlyApp("a.exe".into()),
+                Edit::TitleOnlyApp("b.exe".into()),
+            ],
+        )
+        .unwrap();
+        let out = apply(
+            &start.text,
+            &[Edit::ReplaceList {
+                field: "title_only_apps".into(),
+                values: vec!["b.exe".into()],
+            }],
+        )
+        .unwrap();
+        let cfg = Config::from_toml(&out.text).unwrap();
+        assert_eq!(cfg.privacy.title_only_apps, vec!["b.exe".to_string()]);
+        // An empty list removes the key's contents without breaking the file.
+        let empty = apply(
+            &start.text,
+            &[Edit::ReplaceList {
+                field: "title_only_apps".into(),
+                values: Vec::new(),
+            }],
+        )
+        .unwrap();
+        let cfg = Config::from_toml(&empty.text).unwrap();
+        assert!(cfg.privacy.title_only_apps.is_empty());
+    }
+
+    #[test]
+    fn a_list_replacement_still_validates_each_value() {
+        let error = apply(
+            "",
+            &[Edit::ReplaceList {
+                field: "hidden_title_regex".into(),
+                values: vec!["[".into()],
+            }],
+        )
+        .unwrap_err();
+        assert!(matches!(error, EditError::Invalid(_)), "{error}");
+    }
+
+    #[test]
+    fn text_rules_can_be_replaced_to_remove_one() {
+        let start = apply(
+            "",
+            &[
+                Edit::TextRule {
+                    pattern: r"ACME-\d+".into(),
+                    replace: "[ticket]".into(),
+                    hard: false,
+                },
+                Edit::TextRule {
+                    pattern: r"SECRET-\w+".into(),
+                    replace: "[key]".into(),
+                    hard: true,
+                },
+            ],
+        )
+        .unwrap();
+        let out = apply(
+            &start.text,
+            &[Edit::RedactRules(vec![crate::config::RedactRule {
+                pattern: r"SECRET-\w+".into(),
+                replace: "[key]".into(),
+                hard: true,
+            }])],
+        )
+        .unwrap();
+        let cfg = Config::from_toml(&out.text).unwrap();
+        assert_eq!(cfg.privacy.redact.len(), 1);
+        assert_eq!(cfg.privacy.redact[0].pattern, r"SECRET-\w+");
+        assert!(cfg.privacy.redact[0].hard);
+    }
+
+    #[test]
+    fn a_broken_pattern_in_a_rule_replacement_is_refused() {
+        let error = apply(
+            "",
+            &[Edit::RedactRules(vec![crate::config::RedactRule {
+                pattern: "(".into(),
+                replace: "[x]".into(),
+                hard: false,
+            }])],
+        )
+        .unwrap_err();
+        assert!(matches!(error, EditError::Invalid(_)), "{error}");
+    }
+
+    #[test]
+    fn a_schedule_cannot_be_smuggled_through_a_string_list() {
+        let error = apply(
+            "",
+            &[Edit::ReplaceList {
+                field: "schedule".into(),
+                values: Vec::new(),
+            }],
+        )
+        .unwrap_err();
+        assert!(matches!(error, EditError::Invalid(_)), "{error}");
     }
 
     #[test]

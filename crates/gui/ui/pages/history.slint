@@ -1,0 +1,167 @@
+// ---- History: what was on screen ---------------------------------
+                        if root.page == 1 : VerticalLayout {
+                            spacing: 10px;
+                            Note {
+                                text: root.text(Str.history-why);
+                            }
+                            HorizontalLayout {
+                                spacing: 6px;
+                                Rectangle {
+                                    horizontal-stretch: 1;
+                                    height: 34px;
+                                    border-radius: Theme.radius-s;
+                                    border-width: 1px;
+                                    border-color: Theme.line;
+                                    background: Theme.surface;
+                                    HorizontalLayout {
+                                        padding-left: 8px;
+                                        padding-right: 8px;
+                                        spacing: 6px;
+                                        Image {
+                                            source: @image-url("icons/search.svg");
+                                            width: 13px;
+                                            height: 13px;
+                                            y: (parent.height - self.height) / 2;
+                                            colorize: Theme.muted;
+                                        }
+                                        LineEdit {
+                                            horizontal-stretch: 1;
+                                            placeholder-text: root.text(Str.search-placeholder);
+                                            text <=> root.history-search;
+                                            edited(text) => { root.history-search-changed(text); }
+                                            accessible-label: root.text(Str.search-placeholder);
+                                        }
+                                    }
+                                }
+                                Action {
+                                    has-icon: true;
+                                    icon: @image-url("icons/download.svg");
+                                    text: "JSON";
+                                    accessible-label: root.text(Str.export-json);
+                                    enabled: !root.busy && root.idle;
+                                    clicked => { root.history-export(0); }
+                                }
+                                Action {
+                                    text: "MD";
+                                    accessible-label: root.text(Str.export-markdown);
+                                    enabled: !root.busy && root.idle;
+                                    clicked => { root.history-export(1); }
+                                }
+                            }
+                            HorizontalLayout {
+                                spacing: 6px;
+                                ComboBox {
+                                    horizontal-stretch: 1;
+                                    model: root.history-app-options;
+                                    current-index <=> root.history-app-index;
+                                    selected(i) => { root.history-filter(i, root.history-range); }
+                                    accessible-label: root.text(Str.filter-app);
+                                }
+                                ComboBox {
+                                    horizontal-stretch: 1;
+                                    model: [
+                                        root.text(Str.range-last-hour),
+                                        root.text(Str.range-last-day),
+                                        root.text(Str.range-last-week),
+                                        root.text(Str.range-all),
+                                    ];
+                                    current-index <=> root.history-range;
+                                    selected(i) => { root.history-filter(root.history-app-index, i); }
+                                    accessible-label: root.text(Str.time-range);
+                                }
+                            }
+                            if root.history-status != "" : Note {
+                                text: root.history-status;
+                                color: Theme.ink;
+                            }
+                            // A virtualised list: only the rows on screen are realised,
+                            // so a long history stays responsive.
+                            ListView {
+                                height: 260px;
+                                for row[i] in root.history-titles : Rectangle {
+                                    height: 62px;
+                                    background: root.history-selected == i ? Theme.accent-soft
+                                        : row-area.has-hover ? Theme.hover : transparent;
+                                    border-radius: Theme.radius-s;
+                                    accessible-role: list-item;
+                                    accessible-label: root.history-times[i] + " " + root.history-apps-text[i]
+                                        + " " + root.history-snippets[i];
+                                    HorizontalLayout {
+                                        padding: 8px;
+                                        spacing: 8px;
+                                        VerticalLayout {
+                                            spacing: 2px;
+                                            horizontal-stretch: 1;
+                                            HorizontalLayout {
+                                                spacing: 6px;
+                                                Text {
+                                                    text: root.history-times[i];
+                                                    color: Theme.muted;
+                                                    font-size: Theme.font-caption;
+                                                    vertical-alignment: center;
+                                                }
+                                                Text {
+                                                    text: root.history-apps-text[i];
+                                                    color: Theme.muted;
+                                                    font-size: Theme.font-caption;
+                                                    vertical-alignment: center;
+                                                    overflow: elide;
+                                                }
+                                            }
+                                            Text {
+                                                text: root.history-titles[i];
+                                                color: Theme.ink;
+                                                font-size: Theme.font-small;
+                                                font-weight: 600;
+                                                overflow: elide;
+                                            }
+                                            Text {
+                                                text: root.history-snippets[i];
+                                                color: Theme.muted;
+                                                font-size: Theme.font-caption;
+                                                overflow: elide;
+                                            }
+                                        }
+                                        if root.history-has-image[i] : Image {
+                                            source: @image-url("icons/monitor.svg");
+                                            width: 13px;
+                                            height: 13px;
+                                            y: (parent.height - self.height) / 2;
+                                            colorize: Theme.accent;
+                                        }
+                                        IconButton {
+                                            icon: @image-url("icons/trash.svg");
+                                            label: root.text(Str.delete-one);
+                                            y: (parent.height - self.height) / 2;
+                                            enabled: root.idle;
+                                            hover-icon-color: Theme.danger;
+                                            clicked => {
+                                                root.history-select(i);
+                                                root.confirm-kind = 6;
+                                            }
+                                        }
+                                    }
+                                    row-area := TouchArea {
+                                        mouse-cursor: pointer;
+                                        clicked => { root.history-select(i); }
+                                    }
+                                }
+                            }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                Action {
+                                    text: root.text(Str.load-more);
+                                    enabled: !root.history-complete && !root.busy && root.idle;
+                                    clicked => { root.history-load-more(); }
+                                }
+                                Rectangle { horizontal-stretch: 1; }
+                                if root.history-selected >= 0 : Action {
+                                    has-icon: true;
+                                    icon: @image-url("icons/trash.svg");
+                                    destructive: true;
+                                    text: root.text(Str.delete-by-rule);
+                                    enabled: root.idle;
+                                    clicked => { root.confirm-kind = 7; }
+                                }
+                            }
+                        }

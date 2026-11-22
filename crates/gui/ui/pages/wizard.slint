@@ -1,0 +1,310 @@
+// ---- First-run guide -----------------------------------------------------------
+    // A modal dialog that fills the window while it is open. Every step is
+    // skippable: recording does not start until the sensor runs, so a user who
+    // does not want to answer loses nothing by pressing Skip.
+    if root.wizard-open : Rectangle {
+        background: Theme.scrim;
+        wizard-focus := FocusScope {
+            visible: root.wizard-open;
+            enabled: root.wizard-open;
+            capture-key-pressed(event) => {
+                if (event.text == Key.Escape) {
+                    root.wizard-skip();
+                    return accept;
+                }
+                return reject;
+            }
+            Rectangle {
+                x: 12px;
+                width: parent.width - 24px;
+                y: 12px;
+                height: parent.height - 24px;
+                background: Theme.surface;
+                border-radius: Theme.radius-l;
+                border-width: 1px;
+                border-color: Theme.line;
+                VerticalLayout {
+                    padding: 16px;
+                    spacing: 10px;
+
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Image {
+                            source: @image-url("icons/logo.svg");
+                            width: 22px;
+                            height: 22px;
+                            y: (parent.height - self.height) / 2;
+                        }
+                        Text {
+                            horizontal-stretch: 1;
+                            text: root.text(Str.app-name);
+                            color: Theme.ink;
+                            font-size: Theme.font-title;
+                            font-weight: 700;
+                            vertical-alignment: center;
+                        }
+                        Text {
+                            text: root.wizard-step-label;
+                            color: Theme.muted;
+                            font-size: Theme.font-caption;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    Text {
+                        text: root.wizard-title;
+                        color: Theme.ink;
+                        font-size: 17px;
+                        font-weight: 700;
+                        wrap: word-wrap;
+                    }
+
+                    // Step body, scrollable: the privacy and app steps are long.
+                    Rectangle {
+                        vertical-stretch: 1;
+                        clip: true;
+                        ScrollView {
+                            content-width: self.visible-width;
+                            VerticalLayout {
+                                width: parent.visible-width;
+                                spacing: 8px;
+
+                                if root.wizard-step == 0 : VerticalLayout {
+                                    spacing: 10px;
+                                    Note {
+                                        text: root.text(Str.wizard-welcome-body);
+                                        color: Theme.ink;
+                                    }
+                                    Text {
+                                        text: root.text(Str.local-only);
+                                        color: Theme.success;
+                                        font-weight: 600;
+                                    }
+                                }
+
+                                if root.wizard-step == 1 : VerticalLayout {
+                                    spacing: 8px;
+                                    Note {
+                                        text: root.text(Str.wizard-privacy-body);
+                                        color: Theme.ink;
+                                    }
+                                    for line in [
+                                        root.text(Str.wizard-privacy-bullet1),
+                                        root.text(Str.wizard-privacy-bullet2),
+                                        root.text(Str.wizard-privacy-bullet3),
+                                        root.text(Str.wizard-privacy-bullet4),
+                                    ] : HorizontalLayout {
+                                        spacing: 6px;
+                                        Image {
+                                            source: @image-url("icons/check.svg");
+                                            width: 12px;
+                                            height: 12px;
+                                            y: 3px;
+                                            colorize: Theme.success;
+                                        }
+                                        Text {
+                                            horizontal-stretch: 1;
+                                            text: line;
+                                            color: Theme.ink;
+                                            font-size: Theme.font-small;
+                                            wrap: word-wrap;
+                                        }
+                                    }
+                                }
+
+                                if root.wizard-step == 2 : VerticalLayout {
+                                    spacing: 8px;
+                                    Note {
+                                        text: root.text(Str.wizard-apps-body);
+                                        color: Theme.ink;
+                                    }
+                                    LineEdit {
+                                        placeholder-text: root.text(Str.wizard-apps-search);
+                                        text <=> root.wizard-app-filter;
+                                        edited(t) => { root.wizard-set-app-choices(t); }
+                                        accessible-label: root.text(Str.wizard-apps-search);
+                                    }
+                                    if root.wizard-apps.length == 0 : Note {
+                                        text: root.text(Str.wizard-apps-empty);
+                                    }
+                                    ListView {
+                                        height: 220px;
+                                        for app[i] in root.wizard-apps : Rectangle {
+                                            height: 40px;
+                                            border-radius: Theme.radius-s;
+                                            accessible-role: list-item;
+                                            accessible-label: app + " " + root.choice-label(root.wizard-app-choices[i]);
+                                            HorizontalLayout {
+                                                padding-left: 6px;
+                                                padding-right: 6px;
+                                                spacing: 6px;
+                                                Text {
+                                                    horizontal-stretch: 1;
+                                                    text: app;
+                                                    color: Theme.ink;
+                                                    font-size: Theme.font-small;
+                                                    vertical-alignment: center;
+                                                    overflow: elide;
+                                                }
+                                                Action {
+                                                    text: root.choice-label(root.wizard-app-choices[i]);
+                                                    suggested: root.wizard-app-choices[i] == 0;
+                                                    enable-alternative: root.wizard-app-choices[i] != 0;
+                                                    clicked => { root.wizard-cycle-app(i); }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                if root.wizard-step == 3 : VerticalLayout {
+                                    spacing: 8px;
+                                    Note {
+                                        text: root.text(Str.wizard-ocr-body);
+                                        color: Theme.ink;
+                                    }
+                                    if root.wizard-ocr-state == 0 : Action {
+                                        suggested: true;
+                                        text: root.text(Str.wizard-ocr-check);
+                                        enabled: !root.busy;
+                                        clicked => { root.wizard-check-ocr(); }
+                                    }
+                                    if root.wizard-ocr-state != 0 : Rectangle {
+                                        background: root.wizard-ocr-ok ? Theme.surface-alt : Theme.warning-soft;
+                                        border-radius: Theme.radius-s;
+                                        VerticalLayout {
+                                            padding: 10px;
+                                            spacing: 2px;
+                                            Text {
+                                                text: root.wizard-ocr-ok
+                                                    ? root.text(Str.wizard-ocr-ok)
+                                                    : (root.wizard-ocr-state == 2
+                                                        ? root.text(Str.wizard-ocr-need-capture)
+                                                        : root.text(Str.wizard-ocr-missing));
+                                                color: Theme.ink;
+                                                font-size: Theme.font-small;
+                                                wrap: word-wrap;
+                                            }
+                                            if root.wizard-ocr-name != "" : Text {
+                                                text: root.wizard-ocr-name;
+                                                color: Theme.muted;
+                                                font-size: Theme.font-caption;
+                                            }
+                                            if root.wizard-ocr-detail != "" : Text {
+                                                text: root.wizard-ocr-detail;
+                                                color: Theme.muted;
+                                                font-size: Theme.font-caption;
+                                                wrap: word-wrap;
+                                            }
+                                        }
+                                    }
+                                }
+
+                                if root.wizard-step == 4 : VerticalLayout {
+                                    spacing: 8px;
+                                    Note {
+                                        text: root.text(Str.wizard-agent-body);
+                                        color: Theme.ink;
+                                    }
+                                    if root.wizard-agent-names.length == 0 : Note {
+                                        text: root.text(Str.wizard-agent-none);
+                                        color: Theme.ink;
+                                    }
+                                    for agent[i] in root.wizard-agent-names : HorizontalLayout {
+                                        spacing: 6px;
+                                        VerticalLayout {
+                                            horizontal-stretch: 1;
+                                            spacing: 1px;
+                                            Text {
+                                                text: agent;
+                                                color: Theme.ink;
+                                                font-size: Theme.font-small;
+                                                font-weight: 600;
+                                            }
+                                            Text {
+                                                text: root.wizard-agent-state[i] == 1
+                                                    ? root.text(Str.agent-connected)
+                                                    : (root.wizard-agent-state[i] == 2
+                                                        ? root.text(Str.agent-detected)
+                                                        : root.text(Str.agent-not-installed));
+                                                color: root.wizard-agent-state[i] == 1 ? Theme.success : Theme.muted;
+                                                font-size: Theme.font-caption;
+                                            }
+                                        }
+                                        if root.wizard-agent-state[i] != 0 : Action {
+                                            text: root.wizard-agent-state[i] == 1
+                                                ? root.text(Str.agent-remove)
+                                                : root.text(Str.agent-install);
+                                            enabled: root.idle;
+                                            clicked => { root.wizard-agent-toggle(i); }
+                                        }
+                                    }
+                                    if root.agent-preview != "" : Text {
+                                        text: root.agent-preview;
+                                        color: Theme.muted;
+                                        font-size: Theme.font-caption;
+                                        wrap: word-wrap;
+                                    }
+                                    if root.agent-notes != "" : Note {
+                                        text: root.agent-notes;
+                                        color: Theme.ink;
+                                    }
+                                }
+
+                                if root.wizard-step == 5 : VerticalLayout {
+                                    spacing: 10px;
+                                    Note {
+                                        text: root.text(Str.wizard-done-body);
+                                        color: Theme.ink;
+                                    }
+                                    for line in root.wizard-summary : Text {
+                                        text: line;
+                                        color: Theme.muted;
+                                        font-size: Theme.font-small;
+                                    }
+                                    Note {
+                                        text: root.text(Str.start-sensor-hint);
+                                        color: Theme.ink;
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if root.message != "" : Text {
+                        text: root.message;
+                        color: Theme.danger;
+                        font-size: Theme.font-caption;
+                        wrap: word-wrap;
+                    }
+
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Action {
+                            text: root.text(Str.skip);
+                            clicked => { root.wizard-skip(); }
+                        }
+                        Rectangle { horizontal-stretch: 1; }
+                        Action {
+                            text: root.text(Str.back);
+                            enabled: root.wizard-step > 0;
+                            clicked => { root.wizard-back(); }
+                        }
+                        Action {
+                            suggested: true;
+                            text: root.wizard-step >= root.wizard-step-count - 1
+                                ? root.text(Str.finish)
+                                : root.text(Str.next);
+                            clicked => {
+                                if (root.wizard-step >= root.wizard-step-count - 1) {
+                                    root.wizard-finish();
+                                } else {
+                                    root.wizard-next();
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }

@@ -1,0 +1,197 @@
+// ---- Agents: connect the AI tools ----------------------------------------------
+                        if root.page == 4 : VerticalLayout {
+                            spacing: 10px;
+                            Note {
+                                text: root.text(Str.agents-why);
+                            }
+                            for agent[i] in root.wizard-agent-names : Rectangle {
+                                background: Theme.surface;
+                                border-radius: Theme.radius-m;
+                                border-width: 1px;
+                                border-color: root.agent-selected == i ? Theme.accent : Theme.line;
+                                VerticalLayout {
+                                    padding: 10px;
+                                    spacing: 6px;
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        VerticalLayout {
+                                            horizontal-stretch: 1;
+                                            spacing: 1px;
+                                            Text {
+                                                text: agent;
+                                                color: Theme.ink;
+                                                font-size: Theme.font-body;
+                                                font-weight: 600;
+                                            }
+                                            Text {
+                                                text: root.wizard-agent-state[i] == 1
+                                                    ? root.text(Str.agent-connected)
+                                                    : (root.wizard-agent-state[i] == 2
+                                                        ? root.text(Str.agent-detected)
+                                                        : root.text(Str.agent-not-installed));
+                                                color: root.wizard-agent-state[i] == 1 ? Theme.success : Theme.muted;
+                                                font-size: Theme.font-caption;
+                                            }
+                                        }
+                                        if root.wizard-agent-state[i] != 0 : Action {
+                                            text: root.wizard-agent-state[i] == 1
+                                                ? root.text(Str.agent-remove)
+                                                : root.text(Str.agent-install);
+                                            enabled: root.idle;
+                                            clicked => {
+                                                if (root.wizard-agent-state[i] == 1) {
+                                                    root.agent-remove(i);
+                                                } else {
+                                                    root.agent-install(i);
+                                                }
+                                            }
+                                        }
+                                    }
+                                    if root.agent-selected == i && root.agent-preview != "" : VerticalLayout {
+                                        spacing: 4px;
+                                        Text {
+                                            text: root.text(Str.agent-change-preview);
+                                            color: Theme.muted;
+                                            font-size: Theme.font-caption;
+                                        }
+                                        Text {
+                                            text: root.agent-preview;
+                                            color: Theme.ink;
+                                            font-size: Theme.font-caption;
+                                            wrap: word-wrap;
+                                        }
+                                    }
+                                    if root.agent-selected == i && root.agent-notes != "" : Text {
+                                        text: root.agent-notes;
+                                        color: Theme.muted;
+                                        font-size: Theme.font-caption;
+                                        wrap: word-wrap;
+                                    }
+                                }
+                                TouchArea {
+                                    clicked => { root.agent-choose(i); }
+                                }
+                            }
+                            if root.agent-result != "" : Note {
+                                text: root.agent-result;
+                                color: Theme.ink;
+                            }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                Action {
+                                    has-icon: true;
+                                    icon: @image-url("icons/link.svg");
+                                    text: root.text(Str.agent-test);
+                                    enabled: root.idle && !root.busy;
+                                    clicked => { root.agent-test(); }
+                                }
+                                if root.agent-selected >= 0 : Action {
+                                    has-icon: true;
+                                    icon: @image-url("icons/refresh.svg");
+                                    text: root.text(Str.agent-restore);
+                                    enabled: root.idle && !root.busy;
+                                    clicked => {
+                                        root.confirm-kind = 8;
+                                    }
+                                }
+                                Rectangle { horizontal-stretch: 1; }
+                            }
+                        }
+
+                        // ---- Settings ----------------------------------------------------------
+                        if root.page == 5 : VerticalLayout {
+                            spacing: 10px;
+                            Note {
+                                text: root.text(Str.startup-note);
+                            }
+                            Group {
+                                Row {
+                                    label: root.text(Str.language-label);
+                                    value: root.english ? "English" : "繁體中文";
+                                }
+                                Row {
+                                    last: true;
+                                    label: root.text(Str.theme-label);
+                                    value: root.theme-choice == 0 ? root.text(Str.theme-system)
+                                        : root.theme-choice == 1 ? root.text(Str.theme-light)
+                                        : root.text(Str.theme-dark);
+                                }
+                            }
+                            HorizontalLayout {
+                                spacing: 6px;
+                                ComboBox {
+                                    horizontal-stretch: 1;
+                                    model: [
+                                        root.text(Str.theme-system),
+                                        root.text(Str.theme-light),
+                                        root.text(Str.theme-dark),
+                                    ];
+                                    current-index <=> root.theme-choice;
+                                    selected(i) => { root.theme-changed(i); }
+                                    accessible-label: root.text(Str.theme-label);
+                                }
+                            }
+                            Text {
+                                text: root.text(Str.startup-label);
+                                color: Theme.ink;
+                                font-weight: 700;
+                            }
+                            Group {
+                                Row {
+                                    label: root.text(Str.startup-gui);
+                                    value: "";
+                                }
+                                Row {
+                                    last: true;
+                                    label: root.text(Str.startup-sensor);
+                                    value: "";
+                                }
+                            }
+                            HorizontalLayout {
+                                spacing: 6px;
+                                CheckBox {
+                                    horizontal-stretch: 1;
+                                    text: root.text(Str.startup-gui);
+                                    checked <=> root.startup-gui;
+                                    toggled => { root.startup-changed(root.startup-gui, root.startup-sensor); }
+                                    accessible-label: root.text(Str.startup-gui);
+                                }
+                                CheckBox {
+                                    horizontal-stretch: 1;
+                                    text: root.text(Str.startup-sensor);
+                                    checked <=> root.startup-sensor;
+                                    toggled => { root.startup-changed(root.startup-gui, root.startup-sensor); }
+                                    accessible-label: root.text(Str.startup-sensor);
+                                }
+                            }
+                            Text {
+                                text: root.text(Str.update-check);
+                                color: Theme.ink;
+                                font-weight: 700;
+                            }
+                            Note {
+                                text: root.text(Str.update-manual);
+                            }
+                            if root.update-status != "" : Note {
+                                text: root.update-status;
+                                color: Theme.ink;
+                            }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                Action {
+                                    has-icon: true;
+                                    icon: @image-url("icons/download.svg");
+                                    text: root.update-busy ? root.text(Str.update-checking) : root.text(Str.update-check);
+                                    enabled: !root.update-busy && root.idle;
+                                    clicked => { root.update-check(); }
+                                }
+                                Rectangle { horizontal-stretch: 1; }
+                            }
+                            Action {
+                                has-icon: true;
+                                icon: @image-url("icons/clock.svg");
+                                text: root.text(Str.wizard-reopen);
+                                enabled: root.idle;
+                                clicked => { root.wizard-open-guide(); }
+                            }
+                        }

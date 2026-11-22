@@ -1,0 +1,304 @@
+// ---- Privacy: rules, preview, schedule, retention -------------------------------
+                        if root.page == 3 : VerticalLayout {
+                            spacing: 10px;
+                            Note {
+                                text: root.text(Str.privacy-rules-why);
+                            }
+                            Group {
+                                Row {
+                                    label: root.text(Str.privacy-rules);
+                                    description: root.text(Str.privacy-rules-why);
+                                    value: root.usable ? root.text(Str.valid) : root.text(Str.blocked-value);
+                                }
+                                Row {
+                                    last: true;
+                                    label: root.text(Str.retention-line);
+                                    value: root.retention;
+                                }
+                            }
+
+                            // The editor: one rule at a time, with a preview of what it does.
+                            Text {
+                                text: root.text(Str.rule-editor);
+                                color: Theme.ink;
+                                font-weight: 700;
+                            }
+                            HorizontalLayout {
+                                spacing: 6px;
+                                ComboBox {
+                                    horizontal-stretch: 1;
+                                    model: [
+                                        root.text(Str.rule-kind-window),
+                                        root.text(Str.rule-kind-title),
+                                        root.text(Str.rule-kind-text),
+                                    ];
+                                    current-index <=> root.rule-kind;
+                                    selected(i) => { root.rule-preview-run(root.rule-sample); }
+                                    accessible-label: root.text(Str.rule-kind);
+                                }
+                            }
+                            if root.rule-kind == 2 : HorizontalLayout {
+                                spacing: 6px;
+                                LineEdit {
+                                    horizontal-stretch: 1;
+                                    placeholder-text: root.text(Str.rule-replacement);
+                                    text <=> root.rule-replacement;
+                                    edited(t) => { root.rule-preview-run(root.rule-sample); }
+                                    accessible-label: root.text(Str.rule-replacement);
+                                }
+                                CheckBox {
+                                    text: root.text(Str.rule-drop-frame);
+                                    checked <=> root.rule-hard;
+                                    toggled => { root.rule-preview-run(root.rule-sample); }
+                                    accessible-label: root.text(Str.rule-drop-frame);
+                                }
+                            }
+                            LineEdit {
+                                placeholder-text: root.text(Str.rule-pattern-or-name);
+                                text <=> root.rule-input;
+                                edited(t) => { root.rule-preview-run(root.rule-sample); }
+                                accessible-label: root.text(Str.rule-pattern-or-name);
+                            }
+                            LineEdit {
+                                placeholder-text: root.text(Str.rule-preview-sample);
+                                text <=> root.rule-sample;
+                                edited(t) => { root.rule-preview-run(t); }
+                                accessible-label: root.text(Str.rule-preview-sample);
+                            }
+                            if root.rule-preview != "" || root.rule-preview-dropped : Rectangle {
+                                background: root.rule-preview-dropped ? Theme.danger-soft : Theme.surface-alt;
+                                border-radius: Theme.radius-s;
+                                VerticalLayout {
+                                    padding: 8px;
+                                    spacing: 2px;
+                                    Text {
+                                        text: root.text(Str.rule-preview-result);
+                                        color: Theme.muted;
+                                        font-size: Theme.font-caption;
+                                    }
+                                    Text {
+                                        text: root.rule-preview-dropped
+                                            ? root.text(Str.rule-preview-nothing)
+                                            : root.rule-preview;
+                                        color: Theme.ink;
+                                        font-size: Theme.font-caption;
+                                        wrap: word-wrap;
+                                    }
+                                }
+                            }
+                            if root.rule-error != "" : Text {
+                                text: root.rule-error;
+                                color: Theme.danger;
+                                font-size: Theme.font-caption;
+                                wrap: word-wrap;
+                            }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                Action {
+                                    suggested: true;
+                                    text: root.text(Str.rule-add);
+                                    enabled: !root.busy && root.idle && root.rule-input != "";
+                                    clicked => { root.rule-add(); }
+                                }
+                                Rectangle { horizontal-stretch: 1; }
+                            }
+
+                            // What is configured now, each with a remove button.
+                            if root.rule-title-only.length > 0 || root.rule-hidden.length > 0
+                                || root.rule-text.length > 0 : Group {
+                                for rule in root.rule-title-only : RuleRow {
+                                    text: rule;
+                                    kind-label: root.text(Str.wizard-apps-choice-title);
+                                    remove => { root.rule-remove(0, 0); }
+                                }
+                                for rule in root.rule-hidden : RuleRow {
+                                    text: rule;
+                                    kind-label: root.text(Str.wizard-apps-choice-hidden);
+                                    remove => { root.rule-remove(0, -1); }
+                                }
+                                for rule in root.rule-text : RuleRow {
+                                    text: rule;
+                                    kind-label: root.text(Str.rule-kind-text);
+                                    remove => { root.rule-remove(1, -1); }
+                                }
+                            }
+
+                            // Scheduled pauses.
+                            Text {
+                                text: root.text(Str.scheduled-pause);
+                                color: Theme.ink;
+                                font-weight: 700;
+                            }
+                            Note {
+                                text: root.text(Str.scheduled-pause-why);
+                            }
+                            Group {
+                                if root.rule-schedule.length == 0 : Row {
+                                    last: true;
+                                    label: root.text(Str.schedule-no-entries);
+                                    value: "";
+                                }
+                                for entry in root.rule-schedule : Row {
+                                    label: entry;
+                                    value: "";
+                                }
+                            }
+                            HorizontalLayout {
+                                spacing: 6px;
+                                LineEdit {
+                                    width: 64px;
+                                    placeholder-text: "09:00";
+                                    text <=> root.schedule-from;
+                                    accessible-label: root.text(Str.schedule-start);
+                                }
+                                LineEdit {
+                                    width: 64px;
+                                    placeholder-text: "09:30";
+                                    text <=> root.schedule-to;
+                                    accessible-label: root.text(Str.schedule-end);
+                                }
+                                Action {
+                                    text: root.text(Str.schedule-add);
+                                    enabled: !root.busy && root.idle;
+                                    clicked => { root.schedule-add(); }
+                                }
+                                Rectangle { horizontal-stretch: 1; }
+                            }
+
+                            // Retention.
+                            Text {
+                                text: root.text(Str.retention-title);
+                                color: Theme.ink;
+                                font-weight: 700;
+                            }
+                            Group {
+                                Row {
+                                    label: root.text(Str.retention-images-hours);
+                                    value: "" + root.retention-images;
+                                }
+                                Row {
+                                    label: root.text(Str.retention-frames-days);
+                                    value: "" + root.retention-frames;
+                                }
+                                Row {
+                                    label: root.text(Str.retention-timeline-days);
+                                    value: "" + root.retention-timeline;
+                                }
+                                Row {
+                                    label: root.text(Str.retention-insights-days);
+                                    value: "" + root.retention-insights;
+                                }
+                                Row {
+                                    last: true;
+                                    label: root.text(Str.retention-max-mb);
+                                    value: "" + root.retention-max-mb;
+                                }
+                            }
+                            HorizontalLayout {
+                                spacing: 6px;
+                                SpinBox {
+                                    horizontal-stretch: 1;
+                                    value <=> root.retention-images;
+                                    minimum: 0;
+                                    maximum: 8760;
+                                    accessible-label: root.text(Str.retention-images-hours);
+                                }
+                                SpinBox {
+                                    horizontal-stretch: 1;
+                                    value <=> root.retention-frames;
+                                    minimum: 1;
+                                    maximum: 3650;
+                                    accessible-label: root.text(Str.retention-frames-days);
+                                }
+                            }
+                            HorizontalLayout {
+                                spacing: 6px;
+                                SpinBox {
+                                    horizontal-stretch: 1;
+                                    value <=> root.retention-timeline;
+                                    minimum: 1;
+                                    maximum: 3650;
+                                    accessible-label: root.text(Str.retention-timeline-days);
+                                }
+                                SpinBox {
+                                    horizontal-stretch: 1;
+                                    value <=> root.retention-insights;
+                                    minimum: 1;
+                                    maximum: 3650;
+                                    accessible-label: root.text(Str.retention-insights-days);
+                                }
+                            }
+                            HorizontalLayout {
+                                spacing: 6px;
+                                SpinBox {
+                                    horizontal-stretch: 1;
+                                    value <=> root.retention-max-mb;
+                                    minimum: 0;
+                                    maximum: 100000;
+                                    accessible-label: root.text(Str.retention-max-mb);
+                                }
+                                Action {
+                                    suggested: true;
+                                    text: root.text(Str.retention-apply);
+                                    enabled: !root.busy && root.idle;
+                                    clicked => { root.retention-apply(); }
+                                }
+                            }
+
+                            // Advanced: the real file.
+                            Text {
+                                text: root.text(Str.config-path);
+                                color: Theme.ink;
+                                font-weight: 700;
+                            }
+                            Note {
+                                text: root.text(Str.edit-toml-hint);
+                            }
+                            TextEdit {
+                                height: 160px;
+                                font-size: Theme.font-small;
+                                text <=> root.draft;
+                                enabled: !root.busy && root.idle;
+                                read-only: root.busy || !root.idle;
+                                accessible-label: root.text(Str.config-editor);
+                                accessible-action-set-value(value) => {
+                                    if (!root.busy && root.idle) {
+                                        root.draft = value;
+                                    }
+                                }
+                            }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                Action {
+                                    text: root.text(Str.validate);
+                                    enabled: !root.busy && root.idle;
+                                    clicked => { root.validate(root.draft); }
+                                }
+                                Action {
+                                    text: root.text(Str.save);
+                                    suggested: true;
+                                    enabled: !root.busy && root.dirty && root.idle;
+                                    restore-focus: root.idle && root.focus-return == 1;
+                                    focus-restored => { root.focus-return = 0; }
+                                    clicked => {
+                                        root.confirm-kind = 1;
+                                        root.focus-return = 1;
+                                    }
+                                }
+                                Action {
+                                    text: root.text(Str.reload);
+                                    enabled: !root.busy && root.idle;
+                                    restore-focus: root.idle && root.focus-return == 4;
+                                    focus-restored => { root.focus-return = 0; }
+                                    clicked => {
+                                        if (root.dirty) {
+                                            root.confirm-kind = 4;
+                                            root.focus-return = 4;
+                                        } else {
+                                            root.refresh(true);
+                                        }
+                                    }
+                                }
+                                Rectangle { horizontal-stretch: 1; }
+                            }
+                        }

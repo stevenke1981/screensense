@@ -7,13 +7,20 @@
 
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
-#[allow(dead_code)] // the window that uses these lands in the next commit
+mod appdata;
+mod controller;
 mod history;
 mod service;
 mod verification;
-#[allow(dead_code)] // the wizard dialog that uses these lands in the next commit
 mod wizard;
 
+use anyhow::Context;
+use controller::{
+    apply_agents, apply_history, apply_labels, apply_retention, apply_texts, apply_wizard,
+    query_from_ui, retention_from_ui, rule_edits, Extra,
+};
+use history::{Format, Range};
+use screensense_core::{edit::Edit, i18n::Lang, integrations::Agent, store::Store};
 use service::{Service, Snapshot};
 use slint::ComponentHandle;
 use std::{
@@ -23,8 +30,12 @@ use std::{
     },
     time::Duration,
 };
+use wizard::Choice;
 
 slint::include_modules!();
+
+/// The `meta` key holding the chosen theme.
+pub const THEME_KEY: &str = "gui.theme";
 
 enum Action {
     Refresh(bool),
@@ -35,6 +46,47 @@ enum Action {
     Wipe,
     Cleanup,
     Stop,
+    // First run and the newer pages. Each one is a complete unit of work: the
+    // worker performs it and returns everything the view needs, so the window
+    // never issues a second round trip that could land out of order.
+    FirstRun,
+    /// Filter the Apps step. The wizard's own state lives on the worker, so even a
+    /// view-only change travels through the queue and comes back rendered.
+    WizardFilter(String),
+    WizardNext,
+    WizardBack,
+    WizardSkip,
+    WizardFinish,
+    WizardCycleApp(i32),
+    WizardAgentToggle(i32),
+    SelectRow(i32),
+    DeleteRow(i32),
+    DeleteProgram,
+    RuleRemoveRow(i32, i32),
+    ScheduleAdd {
+        from: String,
+        to: String,
+    },
+    CheckOcr,
+    AgentPreview(usize),
+    AgentApply(usize, bool),
+    AgentTest,
+    /// Put the newest backup of one tool's settings file back.
+    AgentRestore(usize),
+    /// Reload one page of history for the given query.
+    History(Box<history::Query>),
+    /// Append the next (older) page to what is on screen.
+    HistoryMore(Box<history::Query>),
+    /// Delete one stored moment, then reload the first page.
+    Export(Box<history::Query>, history::Format),
+    /// Re-run the rule preview for the candidate edits.
+    RulePreview(Vec<screensense_core::edit::Edit>, String),
+    /// Save the edits the rule editor describes (through the confirmed save).
+    RuleSave(Vec<screensense_core::edit::Edit>),
+    RetentionSave(appdata::Retention),
+    UpdateCheck,
+    ThemeSaved(i32),
+    StartupSaved(bool),
 }
 
 struct Reply {
@@ -44,6 +96,24 @@ struct Reply {
     message: String,
     success: bool,
     saved_draft: Option<String>,
+    /// Filled only by the actions that produce it.
+    extra: Option<Box<ExtraReply>>,
+}
+
+/// The page data one action produced.
+#[derive(Default)]
+struct ExtraReply {
+    wizard: Option<wizard::Wizard>,
+    ocr: Option<appdata::CheckOcr>,
+    agents: Option<Vec<appdata::AgentState>>,
+    agent_preview: Option<String>,
+    agent_notes: Option<String>,
+    history: Option<(history::Page, bool)>,
+    history_apps: Option<Vec<String>>,
+    rules: Option<appdata::RuleList>,
+    preview: Option<appdata::RulePreview>,
+    retention: Option<appdata::Retention>,
+    update: Option<appdata::UpdateCheck>,
 }
 
 fn apply_snapshot(ui: &AppWindow, s: &Snapshot, reload: bool) {
@@ -80,7 +150,7 @@ fn apply_snapshot(ui: &AppWindow, s: &Snapshot, reload: bool) {
     }
 }
 
-fn apply_reply(ui: &AppWindow, current: u64, reply: Reply) {
+fn apply_reply(ui: &AppWindow, current: u64, reply: Reply, lang: Lang) {
     // Old asynchronous reads must not refill a view after a newer action.
     if reply.id != current {
         return;
@@ -100,9 +170,92 @@ fn apply_reply(ui: &AppWindow, current: u64, reply: Reply) {
             ui.set_draft_baseline(saved_draft.into());
         }
     }
+    if let Some(extra) = reply.extra {
+        apply_extra(ui, *extra, lang);
+    }
     ui.set_message(reply.message.into());
 }
 
+/// Push the page data one action produced. Each field is independent: an action
+/// fills only what it changed, so the rest of the window keeps its state.
+fn apply_extra(ui: &AppWindow, extra: ExtraReply, lang: Lang) {
+    if let Some(agents) = &extra.agents {
+        let selected = ui.get_agent_selected();
+        apply_agents(ui, agents, selected);
+    }
+    if let Some(wizard) = &extra.wizard {
+        apply_wizard(ui, wizard, lang);
+        // The guide is shown on a first run, and only when the user opened it.
+        ui.set_wizard_open(!wizard.completed_before);
+    }
+    if let Some(check) = &extra.ocr {
+        if check.ok {
+            ui.set_wizard_ocr_state(1);
+            ui.set_wizard_ocr_ok(true);
+            ui.set_wizard_ocr_name(check.name.as_str().into());
+            ui.set_wizard_ocr_detail("".into());
+        } else if check.reason == screensense_core::strings::Key::WizardOcrNeedCapture {
+            ui.set_wizard_ocr_state(2);
+            ui.set_wizard_ocr_ok(false);
+            ui.set_wizard_ocr_name("".into());
+            ui.set_wizard_ocr_detail(check.detail.as_str().into());
+        } else {
+            ui.set_wizard_ocr_state(3);
+            ui.set_wizard_ocr_ok(false);
+            ui.set_wizard_ocr_name("".into());
+            ui.set_wizard_ocr_detail(check.detail.as_str().into());
+        }
+    }
+    if let Some(text) = &extra.agent_preview {
+        ui.set_agent_preview(text.as_str().into());
+    }
+    if let Some(notes) = &extra.agent_notes {
+        ui.set_agent_notes(notes.as_str().into());
+    }
+    if let Some((page, append)) = &extra.history {
+        apply_history(ui, page, lang, *append);
+    }
+    if let Some(apps) = &extra.history_apps {
+        let mut options = vec![lang
+            .get(screensense_core::strings::Key::FilterAllApps)
+            .to_string()];
+        options.extend(apps.iter().cloned());
+        ui.set_history_app_options(controller::strings(&options));
+        if ui.get_history_app_index() as usize >= options.len() {
+            ui.set_history_app_index(0);
+        }
+    }
+    if let Some(rules) = &extra.rules {
+        ui.set_rule_title_only(controller::strings(&rules.title_only_apps));
+        ui.set_rule_hidden(controller::strings(&rules.hidden_apps));
+        let mut text = rules.text_rules.clone();
+        text.extend(rules.hidden_title.iter().cloned());
+        text.extend(rules.title_only_title.iter().cloned());
+        ui.set_rule_text(controller::strings(&text));
+        ui.set_rule_schedule(controller::strings(&rules.schedule));
+    }
+    if let Some(preview) = &extra.preview {
+        ui.set_rule_preview(preview.text.as_str().into());
+        ui.set_rule_preview_dropped(preview.dropped);
+        ui.set_rule_error(preview.error.clone().unwrap_or_default().into());
+    }
+    if let Some(values) = &extra.retention {
+        apply_retention(ui, values);
+    }
+    if let Some(update) = &extra.update {
+        use screensense_core::strings::Key;
+        let text = match (&update.error, &update.latest, update.newer) {
+            (Some(error), _, _) => lang.format(Key::UpdateFailed, &[error]),
+            (None, Some(latest), true) => {
+                lang.format(Key::UpdateAvailable, &[latest, &update.current])
+            }
+            (None, Some(latest), false) => lang.format(Key::UpdateLatest, &[latest]),
+            (None, None, _) => lang.format(Key::UpdateFailed, &["?"]),
+        };
+        ui.set_update_status(text.into());
+        ui.set_update_busy(false);
+    }
+}
 fn clear_tiles(ui: &AppWindow) {
     for set in [
         AppWindow::set_count_frames,
@@ -254,45 +407,297 @@ fn bind_window(
     });
 }
 
-fn perform(service: &mut Service, action: Action, id: u64) -> Reply {
+fn perform(service: &mut Service, extra: &mut Extra, action: Action, id: u64) -> Reply {
     let reload = matches!(&action, Action::Refresh(true));
     let saved_draft = match &action {
         Action::Save(text) => Some(text.clone()),
         _ => None,
     };
+    let mut out = ExtraReply::default();
     let result: anyhow::Result<&str> = match action {
         Action::Refresh(_) => Ok(""),
-        Action::Pause(minutes) => service
-            .pause(minutes)
-            .map(|_| "Pause extended / 已延長暫停"),
-        Action::Resume => service
-            .resume()
-            .map(|_| "Pause cleared; no daemon started / 已清除暫停；未啟動感測器"),
-        Action::Validate(text) => {
-            Service::validate(&text).map(|_| "Configuration valid; not saved / 設定可用，尚未儲存")
-        }
-        Action::Save(text) => service
-            .save(&text, true)
-            .map(|_| "Configuration saved / 設定已儲存"),
-        Action::Wipe => service
-            .wipe(true)
-            .map(|_| "History cleared; pause and stop retained / 歷史已清除，暫停與停止要求保留"),
-        Action::Cleanup => service
-            .cleanup(true)
-            .map(|_| "Privacy cleanup completed / 隱私清理完成"),
+        Action::Pause(minutes) => service.pause(minutes).map(|_| ""),
+        Action::Resume => service.resume().map(|_| ""),
+        Action::Validate(text) => Service::validate(&text).map(|_| ""),
+        Action::Save(text) => service.save(&text, true).map(|_| ""),
+        Action::Wipe => service.wipe(true).map(|_| ""),
+        Action::Cleanup => service.cleanup(true).map(|_| ""),
         Action::Stop => Ok(""),
+        Action::FirstRun => {
+            let first = appdata::first_run(
+                &service.store,
+                &service.config_path,
+                &screensense_core::paths::home_dir(),
+            );
+            let restricted = |name: &str| {
+                first
+                    .restricted
+                    .iter()
+                    .find(|(app, _)| app.eq_ignore_ascii_case(name))
+                    .map(|(_, choice)| *choice)
+            };
+            let apps = first
+                .apps
+                .iter()
+                .map(|name| wizard::AppRow {
+                    // A program the configuration already restricts keeps that
+                    // restriction on screen: the rule is still in the file, so
+                    // showing "Full" would be a lie.
+                    name: name.clone(),
+                    choice: restricted(name).unwrap_or(Choice::Full),
+                    already_configured: restricted(name).is_some(),
+                })
+                .collect();
+            let agents = first
+                .agents
+                .iter()
+                .map(|a| (a.display.clone(), a.connected))
+                .collect();
+            let mut w = wizard::Wizard::start(apps, agents);
+            w.completed_before = first.completed;
+            out.agents = Some(first.agents);
+            out.wizard = Some(w);
+            Ok("")
+        }
+        Action::WizardFilter(text) => {
+            extra.wizard.filter = text;
+            out.wizard = Some(extra.wizard.clone());
+            Ok("")
+        }
+        Action::WizardNext => {
+            extra.wizard.advance();
+            out.wizard = Some(extra.wizard.clone());
+            Ok("")
+        }
+        Action::WizardBack => {
+            extra.wizard.back();
+            out.wizard = Some(extra.wizard.clone());
+            Ok("")
+        }
+        Action::WizardSkip => {
+            extra.wizard.go(crate::wizard::Step::Done);
+            out.wizard = Some(extra.wizard.clone());
+            appdata::mark_first_run_done(&service.store).map(|()| "")
+        }
+        Action::WizardFinish => {
+            // The choices become configuration through the same confirmed save
+            // the privacy page uses, so nothing is written without validation.
+            let edits = extra.wizard.edits();
+            let saved = if edits.is_empty() {
+                Ok(())
+            } else {
+                apply_edits(service, &edits)
+            };
+            saved.and_then(|()| {
+                appdata::mark_first_run_done(&service.store)?;
+                extra.wizard.go(crate::wizard::Step::Done);
+                out.wizard = Some(extra.wizard.clone());
+                out.rules = Some(appdata::rule_list(&service.config_path));
+                Ok("")
+            })
+        }
+        Action::WizardCycleApp(row) => {
+            extra.wizard.cycle_visible(row.max(0) as usize);
+            out.wizard = Some(extra.wizard.clone());
+            Ok("")
+        }
+        Action::WizardAgentToggle(index) => {
+            let index = index.max(0) as usize;
+            let home = screensense_core::paths::home_dir();
+            let agents = appdata::agent_states(&home);
+            match agents.get(index).and_then(|a| Agent::parse(&a.id)) {
+                Some(agent) => {
+                    let remove = agents[index].connected;
+                    appdata::agent_apply(agent, &home, remove).map(|outcome| {
+                        out.agent_notes = Some(outcome.notes.join(" · "));
+                        let fresh = appdata::agent_states(&home);
+                        extra.wizard.agents = fresh
+                            .iter()
+                            .map(|a| (a.display.clone(), a.connected))
+                            .collect();
+                        out.agents = Some(fresh);
+                        out.wizard = Some(extra.wizard.clone());
+                        ""
+                    })
+                }
+                None => Err(anyhow::anyhow!("unknown tool")),
+            }
+        }
+        Action::SelectRow(row) => {
+            extra.selected_row = row;
+            Ok("")
+        }
+        Action::DeleteRow(row) => {
+            let frame_id = extra.history_frame_id(row);
+            match frame_id {
+                Some(id) => history::delete_entry(&service.store, id).map(|()| {
+                    extra.after_deletion();
+                    ""
+                }),
+                None => Err(anyhow::anyhow!("that row is no longer on screen")),
+            }
+        }
+        Action::DeleteProgram => match extra.selected_app() {
+            Some(app) => history::delete_app(&service.store, &app).map(|_| {
+                extra.after_deletion();
+                ""
+            }),
+            None => Err(anyhow::anyhow!("choose a program first")),
+        },
+        Action::RuleRemoveRow(kind, index) => {
+            let target = extra.rule_at(kind, index);
+            match target {
+                Some(text) => remove_rule(service, &text).map(|()| {
+                    out.rules = Some(appdata::rule_list(&service.config_path));
+                    ""
+                }),
+                None => Err(anyhow::anyhow!("that rule is no longer on screen")),
+            }
+        }
+        Action::ScheduleAdd { from, to } => {
+            let entry = screensense_core::edit::Schedule {
+                from,
+                to,
+                days: Vec::new(),
+            };
+            let mut schedule: Vec<screensense_core::edit::Schedule> = extra
+                .rules
+                .schedule_entries
+                .iter()
+                .map(|s| screensense_core::edit::Schedule {
+                    from: s.from.clone(),
+                    to: s.to.clone(),
+                    days: s.days.clone(),
+                })
+                .collect();
+            schedule.push(entry);
+            apply_edits(service, &[Edit::Schedule(schedule)]).map(|()| {
+                out.rules = Some(appdata::rule_list(&service.config_path));
+                ""
+            })
+        }
+        Action::CheckOcr => match appdata::check_ocr(&service.config_path) {
+            Ok(check) => {
+                // The guide's own state keeps the answer, so going back and
+                // forward does not forget that the check already ran.
+                if check.ok {
+                    extra.wizard.set_ocr_ready(&check.name);
+                } else if check.reason == screensense_core::strings::Key::WizardOcrNeedCapture {
+                    extra.wizard.set_cannot_capture();
+                } else {
+                    extra.wizard.set_ocr_missing(&check.detail);
+                }
+                out.ocr = Some(check);
+                out.wizard = Some(extra.wizard.clone());
+                Ok("")
+            }
+            Err(e) => Err(e),
+        },
+        Action::AgentPreview(index) => {
+            let home = screensense_core::paths::home_dir();
+            let agents = appdata::agent_states(&home);
+            match agents.get(index).and_then(|a| Agent::parse(&a.id)) {
+                Some(agent) => appdata::agent_preview(agent).map(|text| {
+                    out.agent_preview = Some(text);
+                    out.agents = Some(agents);
+                    ""
+                }),
+                None => Err(anyhow::anyhow!("unknown tool")),
+            }
+        }
+        Action::AgentApply(index, remove) => {
+            let home = screensense_core::paths::home_dir();
+            let agents = appdata::agent_states(&home);
+            match agents.get(index).and_then(|a| Agent::parse(&a.id)) {
+                Some(agent) => appdata::agent_apply(agent, &home, remove).map(|outcome| {
+                    out.agent_notes = Some(outcome.notes.join(" · "));
+                    out.agent_preview = Some(outcome.path);
+                    out.agents = Some(appdata::agent_states(&home));
+                    ""
+                }),
+                None => Err(anyhow::anyhow!("unknown tool")),
+            }
+        }
+        Action::AgentTest => appdata::agent_test(std::time::Duration::from_secs(5)).map(|count| {
+            out.agent_notes = Some(count.to_string());
+            ""
+        }),
+        Action::AgentRestore(index) => {
+            let home = screensense_core::paths::home_dir();
+            let agents = appdata::agent_states(&home);
+            match agents.get(index).and_then(|a| Agent::parse(&a.id)) {
+                Some(agent) => {
+                    let backups = appdata::agent_backups(agent, &home);
+                    match backups.first() {
+                        Some(backup) => appdata::agent_restore(agent, &home, backup).map(|()| {
+                            out.agents = Some(appdata::agent_states(&home));
+                            out.agent_notes = Some(backup.display().to_string());
+                            ""
+                        }),
+                        None => Err(anyhow::anyhow!(
+                            "there is no backup for this tool to restore"
+                        )),
+                    }
+                }
+                None => Err(anyhow::anyhow!("unknown tool")),
+            }
+        }
+        Action::History(query) => history_page(service, &query).map(|page| {
+            extra.remember(&page, false);
+            out.history = Some((page, false));
+            out.history_apps = history_apps(service).ok();
+            ""
+        }),
+        Action::HistoryMore(query) => history_page(service, &query).map(|page| {
+            extra.remember(&page, true);
+            out.history = Some((page, true));
+            ""
+        }),
+        Action::Export(query, format) => export_history(service, &query, format).map(|path| {
+            out.agent_notes = Some(path);
+            ""
+        }),
+        Action::RulePreview(edits, sample) => {
+            appdata::preview_rules(&service.config_path, &edits, &sample).map(|preview| {
+                out.preview = Some(preview);
+                out.rules = Some(appdata::rule_list(&service.config_path));
+                ""
+            })
+        }
+        Action::RuleSave(edits) => apply_edits(service, &edits).map(|()| {
+            out.rules = Some(appdata::rule_list(&service.config_path));
+            ""
+        }),
+        Action::RetentionSave(values) => save_retention(service, &values).map(|()| {
+            out.retention = Some(values);
+            ""
+        }),
+        Action::UpdateCheck => {
+            out.update = Some(appdata::check_update(std::time::Duration::from_secs(8)));
+            Ok("")
+        }
+        Action::ThemeSaved(choice) => set_theme(&service.store, choice).map(|()| ""),
+        Action::StartupSaved(sensor) => save_startup(sensor).map(|()| ""),
     };
     let success = result.is_ok();
-    let mut message = result
+    let message = result
         .map(str::to_string)
         .unwrap_or_else(|e| format!("{e:#}"));
     let snapshot = match service.snapshot(reload) {
         Ok(s) => Some(s),
         Err(e) => {
-            message = format!("{message}\n{e:#}");
-            None
+            return Reply {
+                id,
+                snapshot: None,
+                reload,
+                message: format!("{message}\n{e:#}"),
+                success: false,
+                saved_draft,
+                extra: None,
+            }
         }
     };
+    let _ = extra;
     Reply {
         id,
         snapshot,
@@ -300,9 +705,176 @@ fn perform(service: &mut Service, action: Action, id: u64) -> Reply {
         message,
         success,
         saved_draft,
+        extra: Some(Box::new(out)),
     }
 }
 
+/// One page of history, judged by the configuration's current privacy rules.
+fn history_page(service: &Service, query: &history::Query) -> anyhow::Result<history::Page> {
+    let (privacy, _, usable) = history::current_privacy(&service.config_path);
+    let Some(privacy) = privacy else {
+        anyhow::bail!(if usable {
+            "the privacy rules are not usable".to_string()
+        } else {
+            "repair the configuration before browsing history".to_string()
+        });
+    };
+    history::page(&service.store, &privacy, screensense_core::now(), query)
+}
+
+fn history_apps(service: &Service) -> anyhow::Result<Vec<String>> {
+    history::apps(&service.store, screensense_core::now(), Range::Week)
+}
+
+/// Write an export file into the user's downloads folder, or the data directory.
+fn export_history(
+    service: &Service,
+    query: &history::Query,
+    format: Format,
+) -> anyhow::Result<String> {
+    let page = history_page(service, query)?;
+    let text = history::export(&page.entries, format, &query.app, query.range);
+    let dir = appdata::export_dir();
+    let path = history::export_path(&dir, format, chrono::Local::now());
+    std::fs::write(&path, text).with_context(|| format!("cannot write {}", path.display()))?;
+    Ok(path.display().to_string())
+}
+
+/// Apply privacy edits through the same validated, atomic path the settings page
+/// uses, then purge anything the stricter rules no longer allow.
+fn apply_edits(
+    service: &mut Service,
+    edits: &[screensense_core::edit::Edit],
+) -> anyhow::Result<()> {
+    let current = std::fs::read_to_string(&service.config_path).unwrap_or_default();
+    let applied = screensense_core::edit::apply(&current, edits)?;
+    if !applied.changed {
+        return Ok(());
+    }
+    service.save(&applied.text, true)
+}
+
+/// Remove the configured rule whose rendered text is `target`.
+///
+/// Removal is a single list replacement, so it is as atomic and as validated as an
+/// addition and keeps the file's comments.
+fn remove_rule(service: &mut Service, target: &str) -> anyhow::Result<()> {
+    let text = std::fs::read_to_string(&service.config_path).unwrap_or_default();
+    let cfg = screensense_core::config::Config::from_toml(text.trim_start_matches('\u{feff}'))?;
+    let mut edits = Vec::new();
+    let mut strip = |field: &str, values: &[String]| {
+        if values.iter().any(|v| v == target) {
+            let kept: Vec<String> = values.iter().filter(|v| *v != target).cloned().collect();
+            edits.push(Edit::ReplaceList {
+                field: field.to_string(),
+                values: kept,
+            });
+        }
+    };
+    strip("title_only_apps", &cfg.privacy.title_only_apps);
+    strip("hidden_apps", &cfg.privacy.hidden_apps);
+    strip("hidden_title_regex", &cfg.privacy.hidden_title_regex);
+    strip(
+        "title_only_title_regex",
+        &cfg.privacy.title_only_title_regex,
+    );
+    // A text rule and a schedule entry are shown rendered, so they are matched on
+    // the same rendering the page uses.
+    let rendered = |r: &screensense_core::config::RedactRule| {
+        format!(
+            "{} → {}{}",
+            r.pattern,
+            r.replace,
+            if r.hard { " (drops the frame)" } else { "" }
+        )
+    };
+    if let Some(rule) = cfg.privacy.redact.iter().find(|r| rendered(r) == target) {
+        let kept: Vec<screensense_core::config::RedactRule> = cfg
+            .privacy
+            .redact
+            .iter()
+            .filter(|r| r.pattern != rule.pattern)
+            .cloned()
+            .collect();
+        edits.push(Edit::RedactRules(kept));
+    }
+    let rendered_schedule = |s: &screensense_core::config::ScheduleConfig| {
+        format!(
+            "{}–{} {}",
+            s.from,
+            s.to,
+            if s.days.is_empty() {
+                "every day".to_string()
+            } else {
+                s.days.join(", ")
+            }
+        )
+    };
+    if let Some(entry) = cfg
+        .privacy
+        .schedule
+        .iter()
+        .find(|s| rendered_schedule(s) == target)
+    {
+        let kept: Vec<screensense_core::edit::Schedule> = cfg
+            .privacy
+            .schedule
+            .iter()
+            .filter(|s| s.from != entry.from || s.to != entry.to)
+            .map(|s| screensense_core::edit::Schedule {
+                from: s.from.clone(),
+                to: s.to.clone(),
+                days: s.days.clone(),
+            })
+            .collect();
+        edits.push(Edit::Schedule(kept));
+    }
+    if edits.is_empty() {
+        anyhow::bail!("`{target}` is not a configured rule");
+    }
+    apply_edits(service, &edits)
+}
+
+fn save_retention(service: &mut Service, values: &appdata::Retention) -> anyhow::Result<()> {
+    let edits = vec![
+        appdata::retention_edit("images_hours", values.images_hours)?,
+        appdata::retention_edit("frames_days", values.frames_days)?,
+        appdata::retention_edit("timeline_days", values.timeline_days)?,
+        appdata::retention_edit("insights_days", values.insights_days)?,
+        appdata::retention_edit("max_images_mb", values.max_images_mb)?,
+    ];
+    apply_edits(service, &edits)?;
+    appdata::sweep_now(&service.store, &service.config_path)?;
+    Ok(())
+}
+
+/// Remember the chosen theme (0 system, 1 light, 2 dark).
+fn set_theme(store: &Store, choice: i32) -> anyhow::Result<()> {
+    let value = match choice {
+        1 => "light",
+        2 => "dark",
+        _ => "system",
+    };
+    store.meta_set(THEME_KEY, value)?;
+    Ok(())
+}
+
+/// The sign-in switch. It is the CLI's `autostart`, so there is one implementation
+/// and one registry value whichever program the user used.
+fn save_startup(sensor: bool) -> anyhow::Result<()> {
+    if sensor {
+        let exe = std::env::current_exe()?;
+        let cli = exe.with_file_name(if cfg!(windows) {
+            "screensense.exe"
+        } else {
+            "screensense"
+        });
+        screensense_platform::autostart::enable(&cli)?;
+    } else {
+        screensense_platform::autostart::disable()?;
+    }
+    Ok(())
+}
 fn send_action(
     tx: &mpsc::Sender<(u64, Action)>,
     epoch: &AtomicU64,
@@ -357,6 +929,14 @@ fn run() -> anyhow::Result<()> {
     let weak = ui.as_weak();
     let tray_weak = tray.as_weak();
     let worker_epoch = epoch.clone();
+    // The language is fixed per run (`--lang`, else the configuration): the
+    // worker needs it to render page data, the event loop to render replies.
+    // The language is fixed for the run: `--lang`, else English (both languages
+    // are always available, so a wrong guess costs one click on the globe).
+    let lang = if options.english { Lang::Zh } else { Lang::En };
+    let ui_lang = lang;
+    apply_labels(&ui, lang);
+    apply_texts(&ui, lang);
     let worker = std::thread::spawn(move || {
         let (data, config) = service::standard_paths();
         let mut service = match Service::open(data, config) {
@@ -370,15 +950,20 @@ fn run() -> anyhow::Result<()> {
                 return;
             }
         };
+        // The page data lives with the worker: it is read and written only here.
+        let mut extra = Extra::default();
         while let Ok((id, action)) = rx.recv() {
             if matches!(&action, Action::Stop) {
                 break;
             }
-            let reply = perform(&mut service, action, id);
+            let is_first_run = matches!(&action, Action::FirstRun);
+            let reply = perform(&mut service, &mut extra, action, id);
             let active = worker_epoch.clone();
             let tray = tray_weak.clone();
             let _ = weak.upgrade_in_event_loop(move |ui| {
-                apply_reply(&ui, active.load(Ordering::Acquire), reply);
+                let current = active.load(Ordering::Acquire);
+                apply_reply(&ui, current, reply, ui_lang);
+                let _ = is_first_run;
                 if let Some(tray) = tray.upgrade() {
                     sync_tray(&tray, &ui);
                 }
@@ -387,6 +972,40 @@ fn run() -> anyhow::Result<()> {
     });
     // Command callbacks only enqueue work; SQLite/filesystem operations run in one worker.
     macro_rules! bind {
+        // Two arguments (a kind and a row).
+        ($method:ident, |$a:ident, $b:ident| $action:expr) => {{
+            let tx = tx.clone();
+            let epoch = epoch.clone();
+            let weak = ui.as_weak();
+            ui.$method(move |$a, $b| {
+                if let Some(ui) = weak.upgrade() {
+                    send_action(&tx, &epoch, &ui, $action);
+                }
+            });
+        }};
+        // A callback with an argument and the window in scope.
+        ($method:ident, |$arg:ident| $action:expr, with $ui:ident) => {{
+            let tx = tx.clone();
+            let epoch = epoch.clone();
+            let weak = ui.as_weak();
+            ui.$method(move |$arg| {
+                if let Some($ui) = weak.upgrade() {
+                    send_action(&tx, &epoch, &$ui, $action);
+                }
+            });
+        }};
+        // A callback without arguments and the window in scope.
+        ($method:ident, $action:expr, with $ui:ident) => {{
+            let tx = tx.clone();
+            let epoch = epoch.clone();
+            let weak = ui.as_weak();
+            ui.$method(move || {
+                if let Some($ui) = weak.upgrade() {
+                    send_action(&tx, &epoch, &$ui, $action);
+                }
+            });
+        }};
+        // The plain forms: the action does not depend on the window.
         ($method:ident, |$arg:ident| $action:expr) => {{
             let tx = tx.clone();
             let epoch = epoch.clone();
@@ -408,6 +1027,80 @@ fn run() -> anyhow::Result<()> {
             });
         }};
     }
+    // ---- first run ----
+    bind!(on_wizard_next, Action::WizardNext);
+    bind!(on_wizard_back, Action::WizardBack);
+    bind!(on_wizard_skip, Action::WizardSkip);
+    bind!(on_wizard_finish, Action::WizardFinish);
+    bind!(on_wizard_open_guide, Action::FirstRun);
+    bind!(on_wizard_check_ocr, Action::CheckOcr);
+    bind!(on_wizard_cycle_app, |row| Action::WizardCycleApp(row));
+    bind!(on_wizard_set_app_choices, |filter| Action::WizardFilter(
+        filter.to_string()
+    ));
+    bind!(on_wizard_agent_toggle, |row| Action::WizardAgentToggle(row));
+
+    // ---- agents ----
+    bind!(on_agent_choose, |row| Action::AgentPreview(
+        row.max(0) as usize
+    ));
+    bind!(on_agent_install, |row| Action::AgentApply(
+        row.max(0) as usize,
+        false
+    ));
+    bind!(on_agent_remove, |row| Action::AgentApply(
+        row.max(0) as usize,
+        true
+    ));
+    bind!(on_agent_test, Action::AgentTest);
+    bind!(on_agent_restore, |row| Action::AgentRestore(
+        row.max(0) as usize
+    ));
+
+    // ---- history ----
+    bind!(on_history_search_changed, |_text| Action::History(Box::new(
+        query_from_ui(&ui, None)
+    )), with ui);
+    bind!(on_history_filter_app, |_value| Action::History(Box::new(
+        query_from_ui(&ui, None)
+    )), with ui);
+    bind!(on_history_filter_range, |_index| Action::History(Box::new(
+        query_from_ui(&ui, None)
+    )), with ui);
+    bind!(on_history_load_more, Action::HistoryMore(Box::new(
+        query_from_ui(&ui, None)
+    )), with ui);
+    bind!(on_history_select, |row| Action::SelectRow(row));
+    bind!(on_history_delete_one, |row| Action::DeleteRow(row));
+    bind!(on_history_delete_app, |_app| Action::DeleteProgram);
+    bind!(on_history_export, |format| Action::Export(
+        Box::new(query_from_ui(&ui, None)),
+        if format == 1 { Format::Markdown } else { Format::Json }
+    ), with ui);
+
+    // ---- privacy ----
+    bind!(on_rule_preview_run, |sample| Action::RulePreview(
+        rule_edits(&ui),
+        sample.to_string()
+    ), with ui);
+    bind!(on_rule_add, Action::RuleSave(rule_edits(&ui)), with ui);
+    bind!(on_rule_remove, |kind, index| Action::RuleRemoveRow(
+        kind, index
+    ));
+    bind!(on_schedule_add, Action::ScheduleAdd {
+        from: ui.get_schedule_from().to_string(),
+        to: ui.get_schedule_to().to_string(),
+    }, with ui);
+    bind!(on_retention_apply, Action::RetentionSave(
+        retention_from_ui(&ui)
+    ), with ui);
+
+    // ---- settings ----
+    bind!(on_theme_changed, |choice| Action::ThemeSaved(choice));
+    bind!(on_startup_changed, |_gui, sensor| Action::StartupSaved(
+        sensor
+    ));
+    bind!(on_update_check, Action::UpdateCheck);
     bind!(on_refresh, |reload| Action::Refresh(reload));
     bind!(on_pause, |minutes| Action::Pause(minutes.max(0) as u32));
     bind!(on_resume, Action::Resume);

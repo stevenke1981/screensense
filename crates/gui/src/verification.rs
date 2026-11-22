@@ -1,8 +1,11 @@
 //! Explicit, isolated verification: real Slint pixels and internal callbacks.
 //! Never reads/copies the desktop. Native mode renders only this app's window.
 use super::{apply_reply, apply_snapshot, perform, Action, AppWindow};
+use crate::controller::Extra;
+use crate::controller::{apply_texts, Extra as CtlExtra};
 use crate::service::Service;
 use anyhow::{bail, Result};
+use screensense_core::i18n::Lang;
 use screensense_core::types::NewFrame;
 use slint::{
     platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
@@ -59,6 +62,7 @@ fn backtab(ui: &AppWindow) {
 }
 
 fn exercise(ui: &AppWindow, service: &mut Service, output: &Path) -> Result<()> {
+    let mut extra = Extra::default();
     screenshot(ui, &output.join("01-overview-zh.png"))?;
     service.store.frame_insert(&NewFrame {
         ts: screensense_core::now(),
@@ -75,15 +79,20 @@ fn exercise(ui: &AppWindow, service: &mut Service, output: &Path) -> Result<()> 
             ..Default::default()
         })?;
     // The same action dispatcher and result sink used by the asynchronous GUI.
-    let old = perform(service, Action::Refresh(false), 1);
-    let fresh = perform(service, Action::Pause(60), 2);
-    apply_reply(ui, 2, fresh);
+    let old = perform(service, &mut extra, Action::Refresh(false), 1);
+    let fresh = perform(service, &mut extra, Action::Pause(60), 2);
+    apply_reply(ui, 2, fresh, Lang::Zh);
     let deadline = service.store.control()?.paused_until;
-    apply_reply(ui, 2, old);
+    apply_reply(ui, 2, old, Lang::Zh);
     if ui.get_paused_minutes() != 60 {
         bail!("a stale response replaced the pause view");
     }
-    apply_reply(ui, 3, perform(service, Action::Pause(5), 3));
+    apply_reply(
+        ui,
+        3,
+        perform(service, &mut extra, Action::Pause(5), 3),
+        Lang::Zh,
+    );
     if service.store.control()?.paused_until != deadline {
         bail!("short pause reduced existing deadline");
     }
@@ -100,14 +109,20 @@ fn exercise(ui: &AppWindow, service: &mut Service, output: &Path) -> Result<()> 
     if service.store.history_counts()?[4] != 1 {
         bail!("cancelled cleanup deleted analysis");
     }
-    apply_reply(ui, 4, perform(service, Action::Cleanup, 4));
+    apply_reply(
+        ui,
+        4,
+        perform(service, &mut extra, Action::Cleanup, 4),
+        Lang::Zh,
+    );
     if ui.get_policy_pending()
         || service.store.history_counts()?[1] != 1
         || service.store.history_counts()?[4] != 0
     {
         bail!("confirmed cleanup did not recheck privacy and remove derived analysis");
     }
-    ui.set_page(2);
+    // The configuration editor lives on the Settings page.
+    ui.set_page(5);
     screenshot(ui, &output.join("03-preferences-zh.png"))?;
     let baseline = ui.get_draft();
     ui.set_draft(format!("{baseline}\n# Owned accessibility edit\n").into());
@@ -118,13 +133,13 @@ fn exercise(ui: &AppWindow, service: &mut Service, output: &Path) -> Result<()> 
     if ui.get_dirty() {
         bail!("restoring the saved editor text remained dirty");
     }
-    let saved = perform(service, Action::Save(baseline.to_string()), 42);
+    let saved = perform(service, &mut extra, Action::Save(baseline.to_string()), 42);
     if !saved.success {
         bail!("synthetic saved-baseline check could not save configuration");
     }
     let newer_draft: slint::SharedString = format!("{baseline}\n# Newer owned edit\n").into();
     ui.set_draft(newer_draft.clone());
-    apply_reply(ui, 42, saved);
+    apply_reply(ui, 42, saved, Lang::Zh);
     if !ui.get_dirty() || ui.get_draft() != newer_draft {
         bail!("save reply cleared a newer unsaved editor change");
     }
@@ -148,7 +163,12 @@ fn exercise(ui: &AppWindow, service: &mut Service, output: &Path) -> Result<()> 
     // The production timer's Refresh(false) performs exactly this busy/reply cycle.
     ui.set_busy(true);
     slint::platform::update_timers_and_animations();
-    apply_reply(ui, 43, perform(service, Action::Refresh(false), 43));
+    apply_reply(
+        ui,
+        43,
+        perform(service, &mut extra, Action::Refresh(false), 43),
+        Lang::Zh,
+    );
     slint::platform::update_timers_and_animations();
     key(ui, "y".into());
     if ui.get_draft() == before_refresh {
@@ -178,14 +198,17 @@ fn exercise(ui: &AppWindow, service: &mut Service, output: &Path) -> Result<()> 
     apply_reply(
         ui,
         44,
-        perform(service, Action::Save(saved_text.clone()), 44),
+        perform(service, &mut extra, Action::Save(saved_text.clone()), 44),
+        Lang::Zh,
     );
     slint::platform::update_timers_and_animations();
     if ui.get_dirty() {
         bail!("confirmed Save did not establish a clean baseline");
     }
+    // The page is longer now (rules, schedule, retention, then the editor), so the
+    // walk to the editor takes more Tabs; the bound is generous on purpose.
     let mut editor_reached = false;
-    for _ in 0..20 {
+    for _ in 0..60 {
         key(ui, slint::platform::Key::Tab.into());
         let before = ui.get_draft();
         key(ui, "q".into());
@@ -207,7 +230,7 @@ fn exercise(ui: &AppWindow, service: &mut Service, output: &Path) -> Result<()> 
     let wipe_calls = Rc::new(Cell::new(0_u32));
     let counter = wipe_calls.clone();
     ui.on_wipe(move || counter.set(counter.get() + 1));
-    ui.set_page(4);
+    ui.set_page(7);
     ui.set_confirm_kind(2);
     ui.set_focus_return(2);
     screenshot(ui, &output.join("04-delete-confirmation-zh.png"))?;
@@ -268,7 +291,12 @@ fn exercise(ui: &AppWindow, service: &mut Service, output: &Path) -> Result<()> 
     }
     let invalid = "[privacy]\nhidden_title_regex=['[']\n";
     fs::write(&service.config_path, invalid)?;
-    apply_reply(ui, 4, perform(service, Action::Refresh(false), 4));
+    apply_reply(
+        ui,
+        4,
+        perform(service, &mut extra, Action::Refresh(false), 4),
+        Lang::Zh,
+    );
     if ui.get_usable() || ui.get_counts() != "0 / 0 / 0 / 0 / 0" {
         bail!("invalid rules retained overview data");
     }
@@ -289,6 +317,97 @@ fn exercise(ui: &AppWindow, service: &mut Service, output: &Path) -> Result<()> 
     ui.set_page(0);
     apply_snapshot(ui, &service.snapshot(false)?, false);
     screenshot(ui, &output.join("06-overview-en.png"))?;
+
+    // The interface is the string table: every label the window draws must be the
+    // table's text for the chosen language, and the table must cover the window.
+    // `set_english` alone only flips a flag; the strings are re-seeded the same way
+    // the real window does it when the language is switched.
+    apply_texts(ui, Lang::En);
+    crate::controller::apply_labels(ui, Lang::En);
+    screenshot(ui, &output.join("06-overview-en.png"))?;
+    check_strings(ui)?;
+
+    // The first-run guide, both languages, from its first step.
+    {
+        let mut wiz_extra = CtlExtra::default();
+        let reply = perform(service, &mut wiz_extra, Action::FirstRun, 900);
+        apply_reply(ui, 900, reply, Lang::En);
+        if !ui.get_wizard_open() {
+            bail!("the first-run guide did not open on a fresh profile");
+        }
+        ui.set_wizard_app_filter("".into());
+        for (page, name) in [
+            (0, "09-wizard-welcome-en.png"),
+            (1, "10-wizard-privacy-en.png"),
+        ] {
+            ui.set_wizard_step(page);
+            screenshot(ui, &output.join(name))?;
+        }
+        // The Apps step lists real program names only when the platform reports
+        // them; with observation disabled the list is legitimately empty.
+        ui.set_wizard_step(2);
+        screenshot(ui, &output.join("11-wizard-apps-en.png"))?;
+        // The OCR check runs the real engine probe; with no screen it must say so.
+        let check = perform(service, &mut wiz_extra, Action::CheckOcr, 901);
+        apply_reply(ui, 901, check, Lang::En);
+        if ui.get_wizard_ocr_state() == 0 {
+            bail!("the OCR step did not report a result");
+        }
+        ui.set_wizard_step(3);
+        screenshot(ui, &output.join("12-wizard-ocr-en.png"))?;
+        ui.set_wizard_step(5);
+        screenshot(ui, &output.join("13-wizard-done-en.png"))?;
+        ui.set_wizard_open(false);
+    }
+
+    // The new pages render, in both languages.
+    for (page, zh, en) in [
+        (1, "14-history-zh.png", "15-history-en.png"),
+        (3, "16-privacy-zh.png", "17-privacy-en.png"),
+        (4, "18-agents-zh.png", "19-agents-en.png"),
+        (5, "20-settings-zh.png", "21-settings-en.png"),
+    ] {
+        ui.set_english(false);
+        apply_texts(ui, Lang::Zh);
+        ui.set_page(page);
+        screenshot(ui, &output.join(zh))?;
+        ui.set_english(true);
+        apply_texts(ui, Lang::En);
+        ui.set_page(page);
+        screenshot(ui, &output.join(en))?;
+    }
+    Ok(())
+}
+
+/// The window's labels are the string table's strings, and the table is complete.
+fn check_strings(ui: &AppWindow) -> Result<()> {
+    use screensense_core::strings::{Key, TABLE};
+    use slint::Model;
+    let english: Vec<String> = ui.get_texts().iter().map(|s| s.to_string()).collect();
+    if english.len() != TABLE.len() {
+        bail!(
+            "the window has {} string slots but the table has {}",
+            english.len(),
+            TABLE.len()
+        );
+    }
+    for (entry, shown) in TABLE.iter().zip(english.iter()) {
+        if shown != entry.text(Lang::En) {
+            bail!(
+                "{:?} shows {:?} but the table says {:?}",
+                entry.key,
+                shown,
+                entry.text(Lang::En)
+            );
+        }
+    }
+    // A handful of strings the window must be able to find by name.
+    for key in [Key::AppName, Key::HistoryTitle, Key::WizardWelcomeTitle] {
+        let expected = screensense_core::strings::get(key).text(Lang::En);
+        if !english.iter().any(|s| s == expected) {
+            bail!("{key:?} is missing from the window's strings");
+        }
+    }
     Ok(())
 }
 
@@ -332,6 +451,9 @@ pub fn run(output: &Path, native: bool) -> Result<()> {
     #[cfg(windows)]
     ui.set_font_family("Microsoft JhengHei UI".into());
     ui.window().set_size(slint::LogicalSize::new(400.0, 660.0));
+    // The same seeding the real window does before its first paint.
+    crate::controller::apply_labels(&ui, Lang::Zh);
+    apply_texts(&ui, Lang::Zh);
     apply_snapshot(&ui, &service.snapshot(true)?, true);
     ui.set_busy(false);
     ui.set_message("隔離合成資料驗證 / Isolated synthetic fixture".into());

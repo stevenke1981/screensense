@@ -1375,6 +1375,15 @@ impl Store {
         Ok((n.max(0) as u64).min(cap))
     }
 
+    /// How many error rows belong to one program.
+    pub fn errors_count_for_app(&self, app: &str) -> crate::Result<u64> {
+        let mut st = self
+            .conn
+            .prepare_cached("SELECT COUNT(*) FROM errors WHERE lower(app) = lower(?1)")?;
+        let n: i64 = st.query_row([app], |r| r.get(0))?;
+        Ok(n.max(0) as u64)
+    }
+
     /// Distinct app names in the kept history, sorted.
     pub fn frames_apps(&self, since: Ts) -> crate::Result<Vec<String>> {
         let mut st = self

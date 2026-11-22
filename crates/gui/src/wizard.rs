@@ -27,6 +27,7 @@ pub enum Choice {
 }
 
 impl Choice {
+    #[allow(dead_code)] // the label is resolved through the same choice index
     pub fn key(self) -> Key {
         match self {
             Choice::Full => Key::WizardAppsChoiceFull,
@@ -157,6 +158,11 @@ pub struct Wizard {
     pub error: Option<String>,
     /// The exact edits the guide would apply, for the preview.
     pub pending: Vec<Edit>,
+    /// True when a previous run finished the guide. It then starts at the first
+    /// step when reopened from the settings page.
+    pub completed_before: bool,
+    /// The filter text of the Apps step, so a click maps to the row it came from.
+    pub filter: String,
 }
 
 impl Default for Wizard {
@@ -168,6 +174,8 @@ impl Default for Wizard {
             agents: Vec::new(),
             error: None,
             pending: Vec::new(),
+            completed_before: false,
+            filter: String::new(),
         }
     }
 }
@@ -189,9 +197,12 @@ impl Wizard {
             agents,
             error: None,
             pending: Vec::new(),
+            completed_before: false,
+            filter: String::new(),
         }
     }
 
+    #[allow(dead_code)] // the window closes the dialog on `Step::Done`; tests use this
     pub fn is_finished(&self) -> bool {
         self.step == Step::Done
     }
@@ -226,6 +237,23 @@ impl Wizard {
         }
     }
 
+    /// Cycle the choice of the `visible` row `row`, which is the list the window
+    /// draws: the Apps step is filtered, so a clicked row is not a table index.
+    pub fn cycle_visible(&mut self, row: usize) {
+        if let Some(index) = self.visible(&self.filter.clone()).get(row).copied() {
+            self.cycle(index);
+        }
+    }
+
+    /// Pick one program by name (the OCR and agent steps report by name).
+    #[allow(dead_code)] // kept for a step that reports by name rather than row
+    pub fn set_choice_by_name(&mut self, name: &str, choice: Choice) {
+        if let Some(row) = self.apps.iter_mut().find(|r| r.name == name) {
+            row.choice = choice;
+        }
+    }
+
+    #[allow(dead_code)] // exercised by the guide's tests
     pub fn set_choice(&mut self, index: usize, choice: Choice) {
         if let Some(row) = self.apps.get_mut(index) {
             row.choice = choice;
@@ -301,6 +329,7 @@ fn choice_key_name(choice: Choice) -> &'static str {
 
 /// Turn the "record everything except these" answer of the guide into a starting
 /// privacy configuration. A program the user leaves at `Full` produces no rule.
+#[allow(dead_code)] // a future "when should it be off?" step uses the same edit path
 pub fn default_schedule() -> Vec<Schedule> {
     // A guide should not invent a pause window; the type exists so a future
     // "when do you want it off?" step can use the same edit path.

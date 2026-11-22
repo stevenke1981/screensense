@@ -22,7 +22,7 @@ Rules that hold for every phase (from [DESIGN.md](DESIGN.md) and
 | Phase | State |
 |---|---|
 | 1. Inventory and Windows verification | done |
-| 2. First-run experience | planned |
+| 2. First-run experience | done |
 | 3. History browsing and search | planned |
 | 4. One-click agent integration | planned |
 | 5. Privacy and security hardening | planned |
@@ -147,17 +147,39 @@ These are the items the rest of this roadmap works through.
 
 ## Phase 2 — First-run experience
 
-Planned work:
+Done:
 
-- A guided first-run wizard (welcome, privacy explanation, app selection, OCR
-  check, agent connection) that runs once, is skippable, and can be re-opened
-  from the window at any time.
-- App selection writes real, additive privacy rules: a chosen app becomes
-  `title_only` or hidden, and the wizard says what each choice costs.
-- The OCR step performs a capability check (engine present, language, window
-  capture possible) without capturing anything.
-- The agent step offers the same integration as `screensense setup` and shows the
-  exact change before writing it.
+- A guided first-run guide: welcome, privacy explanation, per-program choice,
+  text-recognition check, agent connection and a summary. Six steps, skippable at
+  any point, and re-openable from the Settings page. The step list, the app rows
+  and the choices are data in `crates/gui/src/wizard.rs`, so the walkthrough is
+  tested without a window (14 tests).
+- The guide writes nothing directly. It produces `edit::Edit` values and saves
+  them through the same validated, atomic, confirmed path the Privacy page uses,
+  so a broken choice cannot reach the file and a failed replacement changes
+  nothing.
+- Choosing "Full" writes no rule at all; "Title only" and "Not at all" add to
+  `privacy.title_only_apps` and `privacy.hidden_apps`. The guide shows a program
+  the configuration already restricts with that restriction preselected, because
+  rules are additive and pressing "Full" would otherwise look like it widened
+  something. A test asserts that a built-in rule (Microsoft Teams is title-only
+  out of the box) still wins over the guide's "Full".
+- The per-program list is the programs that have a window right now
+  (`Platform::running_apps`: `EnumWindows` on Windows, `_NET_CLIENT_LIST` on
+  X11). Only names cross the boundary; the guide is shown before the user has
+  chosen what may be recorded, so no title is read.
+- The text-recognition step creates the OCR engine and reports whether one exists;
+  it recognises nothing, so no pixels are read.
+- The agent step reuses `integrations::install` and shows the tool's state
+  (not installed / found / connected), with the exact entry previewed before it
+  is written and the backup path reported afterwards.
+- Every step is bounded: a failed step records its error and leaves the answers
+  intact, so the user can go back and try again.
+
+Verification: `screensense-gui --verify-ui` renders all six steps and asserts
+that every label the window draws is the string table's text for the chosen
+language (`check_strings`), that the guide opens on a fresh profile, and that the
+OCR step reports a result.
 
 ## Phase 3 — History browsing and search
 

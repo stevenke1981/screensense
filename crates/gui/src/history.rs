@@ -41,6 +41,7 @@ impl Range {
         }
     }
 
+    #[allow(dead_code)] // the window has its own index mapping; this keeps the API total
     pub fn parse(text: &str) -> Range {
         match text {
             "hour" => Range::Hour,
@@ -91,6 +92,7 @@ pub struct Query {
     pub limit: usize,
 }
 
+#[allow(dead_code)] // the builder is how the tests state a query readably
 impl Query {
     pub fn new() -> Query {
         Query {
@@ -349,6 +351,7 @@ impl Format {
         }
     }
 
+    #[allow(dead_code)] // the window maps its button index directly
     pub fn parse(text: &str) -> Format {
         if text == "md" || text == "markdown" {
             Format::Markdown
@@ -448,6 +451,7 @@ pub fn current_privacy(config_path: &Path) -> (Option<Privacy>, Config, bool) {
 
 /// Sanitise one stored string for display: the same treatment the digest applies,
 /// so a title cannot smuggle a control character into the window.
+#[allow(dead_code)] // used by the pages that render a stored string for display
 pub fn display_text(text: &str, limit: usize) -> String {
     privacy::sanitize(text, limit)
 }
