@@ -25,7 +25,7 @@ Rules that hold for every phase (from [DESIGN.md](DESIGN.md) and
 | 2. First-run experience | done |
 | 3. History browsing and search | done |
 | 4. One-click agent integration | done |
-| 5. Privacy and security hardening | planned |
+| 5. Privacy and security hardening | done |
 | 6. Professional quality | planned |
 | 7. Release quality | planned |
 | 8. Optional extras | planned |
@@ -240,15 +240,42 @@ afterwards and contain no ScreenSense entry and no backup files.
 
 ## Phase 5 — Privacy and security hardening
 
-Planned work:
+Done:
 
-- A privacy rule editor with a preview of what a sample text would look like
-  after redaction, and rules that can only tighten what is recorded.
-- Scheduled pauses (a meeting window, for example) that are separate from the
-  manual pause and never shorten it.
-- Retention settings in the UI, and one confirmed "delete everything".
-- Documented encryption trade-off, plus the reversible option that does not
-  change the database format.
+- **Rule editor** on the Privacy page: four rule kinds (record only the title,
+  record nothing, hide by title pattern, mask screen text), an optional
+  replacement, and a "drop the whole frame" switch. Every rule is validated
+  exactly as the loader will validate it, so a broken pattern is refused before it
+  reaches the file. A live preview shows what the sample text would be stored as,
+  or that the frame would be dropped.
+- Rules can be removed again, and the removal is one validated list replacement:
+  a click removes what the list displayed (both use `appdata::render_redact`, and
+  a test caught the case where they disagreed).
+- **Scheduled pauses**: `[privacy] schedule` holds `HH:MM`–`HH:MM` windows with
+  optional weekdays. Windows across midnight work (Friday 22:00 → Saturday 02:00
+  is one window). A schedule only ever pauses: it never writes
+  `control.paused_until`, so it cannot shorten a manual pause and ending a
+  schedule cannot clear one (`daemon::tests::a_scheduled_pause_never_shortens_a_manual_pause`).
+  It is deliberately outside `rules_hash`, so adding a meeting window purges no
+  history (`a_schedule_never_changes_the_rules_hash`). A mistyped time is
+  reported as a warning and does not block recording, because blocking would also
+  stop the privacy rules from being applied to stored history.
+- **Retention settings** in the UI: images, screen text, timeline, local analyses
+  and the image budget. Applying them writes the file and runs the retention sweep
+  immediately. A float-versus-integer bug in the image budget (`300.0` for a `u64`
+  field) was found by the verification run and is now covered by a test.
+- **Clear all history** stays the confirmed action on the Data page; it keeps the
+  configuration, the sensitive-window marks and the pause/stop requests.
+- **Encryption trade-off** stated on the Data page: the history is not encrypted,
+  what the file permissions do and do not protect, and why encrypting the database
+  needs a key that losing loses the history. The reversible half is offered as
+  advice (turn off redacted images, keep text only).
+
+Verification: the `--verify-ui` run adds a rule through the dispatcher, checks the
+preview masks the sample, checks the saved rule really masks in
+`Privacy::redact`, removes it and confirms the file is empty again, adds a
+schedule entry and checks it pauses at 09:15 on a Monday and not at 10:00, saves
+new retention values and confirms the file has them and the history survived.
 
 ## Phase 6 — Professional quality
 

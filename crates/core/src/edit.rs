@@ -274,7 +274,13 @@ fn apply_one(
                 )));
             }
             let table = section(doc, "retention")?;
-            let item = toml_edit::Value::from(*value);
+            // `max_images_mb` is an integer in the configuration; writing `300.0`
+            // would parse as a float and fail the whole file.
+            let item = if field == "max_images_mb" {
+                toml_edit::Value::from(i64::try_from(*value as u64).unwrap_or(i64::MAX))
+            } else {
+                toml_edit::Value::from(*value)
+            };
             if table.get(field).map(|i| i.to_string()) != Some(item.to_string()) {
                 set_value(table, field, item);
                 changes.push(format!("retention.{field} = {value}"));
@@ -760,6 +766,51 @@ hidden_apps = ["bank.exe"]
                 apply("", &[Edit::Schedule(vec![entry])]).is_err(),
                 "{from}-{to} was accepted"
             );
+        }
+    }
+
+    #[test]
+    fn the_image_budget_is_written_as_an_integer() {
+        // `max_images_mb` is `u64` in the configuration: `300.0` would not parse.
+        let out = apply(
+            "",
+            &[Edit::Retention {
+                field: "max_images_mb".into(),
+                value: 300.0,
+            }],
+        )
+        .unwrap();
+        assert!(out.text.contains("max_images_mb = 300"), "{}", out.text);
+        let cfg = Config::from_toml(&out.text).unwrap();
+        assert_eq!(cfg.retention.max_images_mb, 300);
+    }
+
+    #[test]
+    fn every_retention_field_round_trips() {
+        for (field, value) in [
+            ("images_hours", 3.0),
+            ("frames_days", 2.0),
+            ("timeline_days", 14.0),
+            ("insights_days", 30.0),
+            ("max_images_mb", 100.0),
+        ] {
+            let out = apply(
+                "",
+                &[Edit::Retention {
+                    field: field.into(),
+                    value,
+                }],
+            )
+            .unwrap();
+            let cfg = Config::from_toml(&out.text)
+                .unwrap_or_else(|e| panic!("{field} produced an unreadable file: {e}"));
+            match field {
+                "images_hours" => assert_eq!(cfg.retention.images_hours, 3.0),
+                "frames_days" => assert_eq!(cfg.retention.frames_days, 2.0),
+                "timeline_days" => assert_eq!(cfg.retention.timeline_days, 14.0),
+                "insights_days" => assert_eq!(cfg.retention.insights_days, 30.0),
+                _ => assert_eq!(cfg.retention.max_images_mb, 100),
+            }
         }
     }
 

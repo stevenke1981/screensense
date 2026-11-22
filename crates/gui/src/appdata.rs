@@ -454,6 +454,17 @@ pub fn preview_rules(
     })
 }
 
+/// How one text rule is shown, and how a removal names it. Both the list and the
+/// removal use this one function, so a click always removes what it displayed.
+pub fn render_redact(rule: &screensense_core::config::RedactRule) -> String {
+    format!(
+        "{} → {}{}",
+        rule.pattern,
+        rule.replace,
+        if rule.hard { " (drops the frame)" } else { "" }
+    )
+}
+
 /// The privacy rules currently configured, as a list the editor shows.
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct RuleList {
@@ -475,19 +486,7 @@ pub fn rule_list(config_path: &std::path::Path) -> RuleList {
         hidden_apps: cfg.privacy.hidden_apps.clone(),
         hidden_title: cfg.privacy.hidden_title_regex.clone(),
         title_only_title: cfg.privacy.title_only_title_regex.clone(),
-        text_rules: cfg
-            .privacy
-            .redact
-            .iter()
-            .map(|r| {
-                format!(
-                    "{} → {}{}",
-                    r.pattern,
-                    r.replace,
-                    if r.hard { " (drops the frame)" } else { "" }
-                )
-            })
-            .collect(),
+        text_rules: cfg.privacy.redact.iter().map(render_redact).collect(),
         schedule_entries: cfg.privacy.schedule.clone(),
         schedule: cfg
             .privacy

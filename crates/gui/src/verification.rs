@@ -472,6 +472,138 @@ fn exercise(ui: &AppWindow, service: &mut Service, output: &Path) -> Result<()> 
         }
     }
 
+    // Privacy: a rule is added through the same save path the page uses, its
+    // preview shows what would be stored, it can be removed again, a schedule
+    // entry round-trips, and the retention numbers write real settings.
+    {
+        let mut priv_extra = CtlExtra::default();
+        // Start from a file the editor owns, so the test does not depend on
+        // whatever the earlier phases left behind.
+        service.read_draft()?;
+        service.save(
+            "language='en'
+[capture]
+enabled=false
+",
+            true,
+        )?;
+        service.read_draft()?;
+
+        let rule = screensense_core::edit::Edit::TextRule {
+            pattern: "ACME-[0-9]+".into(),
+            replace: "[ticket]".into(),
+            hard: false,
+        };
+        let reply = perform(
+            service,
+            &mut priv_extra,
+            Action::RulePreview(vec![rule.clone()], "ticket ACME-1234 is open".into()),
+            920,
+        );
+        apply_reply(ui, 920, reply, Lang::En);
+        if ui.get_rule_preview().contains("ACME-1234") {
+            bail!(
+                "the preview did not mask the sample: {}",
+                ui.get_rule_preview()
+            );
+        }
+        if !ui.get_rule_preview().contains("[ticket]") {
+            bail!(
+                "the preview does not show the replacement: {}",
+                ui.get_rule_preview()
+            );
+        }
+        let reply = perform(service, &mut priv_extra, Action::RuleSave(vec![rule]), 921);
+        apply_reply(ui, 921, reply, Lang::En);
+        if ui.get_rule_text().row_count() != 1 {
+            bail!(
+                "the rule was not added: {} listed",
+                ui.get_rule_text().row_count()
+            );
+        }
+        // The added rule really masks in the pipeline's own redaction.
+        {
+            let loaded = screensense_core::config::Config::load(&service.config_path);
+            let privacy = screensense_core::privacy::Privacy::new(
+                &loaded.config.privacy,
+                &loaded.config.apps,
+            );
+            let out = privacy.redact("ticket ACME-1234 is open");
+            if out.text.contains("ACME-1234") || !out.text.contains("[ticket]") {
+                bail!("the stored rule does not mask: {}", out.text);
+            }
+        }
+        // Removing it takes it out again.
+        let listed = ui
+            .get_rule_text()
+            .row_data(0)
+            .map(|s| s.to_string())
+            .unwrap_or_default();
+        let reply = perform(service, &mut priv_extra, Action::RuleRemoveRow(2, 0), 922);
+        apply_reply(ui, 922, reply, Lang::En);
+        let loaded = screensense_core::config::Config::load(&service.config_path);
+        if !loaded.config.privacy.redact.is_empty() {
+            bail!(
+                "removing {listed:?} left {} rules",
+                loaded.config.privacy.redact.len()
+            );
+        }
+
+        // A schedule entry, then a real pause at a chosen local time.
+        let reply = perform(
+            service,
+            &mut priv_extra,
+            Action::ScheduleAdd {
+                from: "09:00".into(),
+                to: "09:30".into(),
+            },
+            923,
+        );
+        apply_reply(ui, 923, reply, Lang::En);
+        if ui.get_rule_schedule().row_count() != 1 {
+            bail!("the schedule entry was not added");
+        }
+        let loaded = screensense_core::config::Config::load(&service.config_path);
+        let privacy =
+            screensense_core::privacy::Privacy::new(&loaded.config.privacy, &loaded.config.apps);
+        if !privacy.schedule_pauses(0, 9 * 60 + 15) {
+            bail!("the saved window does not pause at 09:15 on a Monday");
+        }
+        if privacy.schedule_pauses(0, 10 * 60) {
+            bail!("the saved window pauses outside 09:00-09:30");
+        }
+
+        // Retention: the numbers become settings, and the sweep runs.
+        let values = crate::appdata::Retention {
+            images_hours: 3.0,
+            frames_days: 2.0,
+            timeline_days: 14.0,
+            insights_days: 30.0,
+            max_images_mb: 100.0,
+        };
+        let reply = perform(service, &mut priv_extra, Action::RetentionSave(values), 924);
+        let reported = reply.message.clone();
+        let ok = reply.success;
+        apply_reply(ui, 924, reply, Lang::En);
+        if !ok {
+            bail!("RetentionSave reported: {reported}");
+        }
+        let loaded = screensense_core::config::Config::load(&service.config_path);
+        if loaded.config.retention.frames_days != 2.0 || loaded.config.retention.images_hours != 3.0
+        {
+            bail!(
+                "retention was not saved: frames {} h, images {} h",
+                loaded.config.retention.frames_days,
+                loaded.config.retention.images_hours
+            );
+        }
+        // The scheduled pause must not have moved the rules hash, so the history
+        // recorded earlier is still there.
+        if !service.store.history_counts()?.iter().any(|c| *c > 0) {
+            bail!("adding a schedule purged the stored history");
+        }
+    }
+
     // Agents: the real detection, preview, install, restore and connection test,
     // against a temporary home directory (never the user's own settings).
     {
@@ -479,10 +611,13 @@ fn exercise(ui: &AppWindow, service: &mut Service, output: &Path) -> Result<()> 
         for dir in [".claude", ".codex", ".gemini", ".config/opencode"] {
             std::fs::create_dir_all(home.join(dir))?;
         }
-        std::fs::write(home.join(".claude/settings.json"), "{
+        std::fs::write(
+            home.join(".claude/settings.json"),
+            "{
   \"model\": \"opus\"
 }
-")?;
+",
+        )?;
         let states = crate::appdata::agent_states(&home);
         if states.len() != 4 {
             bail!("expected four supported tools, found {}", states.len());
@@ -516,7 +651,8 @@ fn exercise(ui: &AppWindow, service: &mut Service, output: &Path) -> Result<()> 
             bail!("installing the hook lost an unrelated setting: {text}");
         }
         // Restore puts the original back and keeps the current file.
-        let backups = crate::appdata::agent_backups(screensense_core::integrations::Agent::Claude, &home);
+        let backups =
+            crate::appdata::agent_backups(screensense_core::integrations::Agent::Claude, &home);
         if backups.is_empty() {
             bail!("no backup was recorded");
         }
@@ -530,16 +666,8 @@ fn exercise(ui: &AppWindow, service: &mut Service, output: &Path) -> Result<()> 
             bail!("the restore left the hook entry in place: {restored}");
         }
         // Removing an entry that is there reports success and leaves plain JSON.
-        crate::appdata::agent_apply(
-            screensense_core::integrations::Agent::Codex,
-            &home,
-            false,
-        )?;
-        crate::appdata::agent_apply(
-            screensense_core::integrations::Agent::Codex,
-            &home,
-            true,
-        )?;
+        crate::appdata::agent_apply(screensense_core::integrations::Agent::Codex, &home, false)?;
+        crate::appdata::agent_apply(screensense_core::integrations::Agent::Codex, &home, true)?;
         let codex = std::fs::read_to_string(home.join(".codex/hooks.json"))?;
         if codex.contains("UserPromptSubmit") {
             bail!("the removal left the hook entry behind: {codex}");

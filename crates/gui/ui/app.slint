@@ -508,6 +508,7 @@ export component AppWindow inherits Window {
     in property <[string]> history-app-options;
     in property <[string]> range-labels;
     in property <[string]> theme-labels;
+    in property <[string]> rule-kind-labels;
     in-out property <int> history-app-index: 0;
     in-out property <int> history-range: 1;
     in property <bool> history-complete: true;
@@ -1117,11 +1118,7 @@ export component AppWindow inherits Window {
                                 spacing: 6px;
                                 ComboBox {
                                     horizontal-stretch: 1;
-                                    model: [
-                                        root.text(Str.rule-kind-window),
-                                        root.text(Str.rule-kind-title),
-                                        root.text(Str.rule-kind-text),
-                                    ];
+                                    model: root.rule-kind-labels;
                                     current-index <=> root.rule-kind;
                                     selected(i) => { root.rule-preview-run(root.rule-sample); }
                                     accessible-label: root.text(Str.rule-kind);
@@ -1624,6 +1621,18 @@ export component AppWindow inherits Window {
                             }
                             Note {
                                 text: root.text(Str.clear-keeps-note);
+                                color: Theme.ink;
+                            }
+                            Group {
+                                Row {
+                                    last: true;
+                                    label: root.text(Str.encryption-title);
+                                    description: root.text(Str.encryption-why);
+                                    value: "";
+                                }
+                            }
+                            Note {
+                                text: root.text(Str.encryption-note);
                                 color: Theme.ink;
                             }
                             if root.policy-pending : HorizontalLayout {

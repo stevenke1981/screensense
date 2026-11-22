@@ -122,6 +122,12 @@ pub fn apply_labels(ui: &AppWindow, lang: Lang) {
         lang.get(Key::ThemeLight).to_string(),
         lang.get(Key::ThemeDark).to_string(),
     ]));
+    ui.set_rule_kind_labels(strings(&[
+        lang.get(Key::RuleKindWindow).to_string(),
+        lang.get(Key::RuleKindHidden).to_string(),
+        lang.get(Key::RuleKindTitle).to_string(),
+        lang.get(Key::RuleKindText).to_string(),
+    ]));
 }
 
 /// The wizard's step title and position.
@@ -351,10 +357,9 @@ pub fn rule_edits(ui: &AppWindow) -> Vec<screensense_core::edit::Edit> {
         return Vec::new();
     }
     match ui.get_rule_kind() {
-        // "Program": a window rule. The page offers title-only here; hiding an
-        // app entirely is the more restrictive choice and is one click further.
         0 => vec![Edit::TitleOnlyApp(input)],
-        1 => vec![Edit::HiddenTitlePattern(input)],
+        1 => vec![Edit::HiddenApp(input)],
+        2 => vec![Edit::TitleOnlyTitlePattern(input)],
         _ => vec![Edit::TextRule {
             pattern: input,
             replace: ui.get_rule_replacement().to_string(),

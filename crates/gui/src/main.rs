@@ -545,6 +545,10 @@ fn perform(service: &mut Service, extra: &mut Extra, action: Action, id: u64) ->
             None => Err(anyhow::anyhow!("choose a program first")),
         },
         Action::RuleRemoveRow(kind, index) => {
+            // Re-read the file first: the list on screen may be older than the
+            // file (the page was drawn before an edit), and a click must remove
+            // what the file actually contains.
+            extra.rules = appdata::rule_list(&service.config_path);
             let target = extra.rule_at(kind, index);
             match target {
                 Some(text) => remove_rule(service, &text).map(|()| {
@@ -746,6 +750,10 @@ fn apply_edits(
     service: &mut Service,
     edits: &[screensense_core::edit::Edit],
 ) -> anyhow::Result<()> {
+    // The editor's baseline has to describe the file as it is *now*: an action
+    // that changes several settings (retention writes five) must not fail on its
+    // second write because the baseline still held the pre-edit text.
+    service.read_draft()?;
     let current = std::fs::read_to_string(&service.config_path).unwrap_or_default();
     let applied = screensense_core::edit::apply(&current, edits)?;
     if !applied.changed {
@@ -780,15 +788,12 @@ fn remove_rule(service: &mut Service, target: &str) -> anyhow::Result<()> {
     );
     // A text rule and a schedule entry are shown rendered, so they are matched on
     // the same rendering the page uses.
-    let rendered = |r: &screensense_core::config::RedactRule| {
-        format!(
-            "{} → {}{}",
-            r.pattern,
-            r.replace,
-            if r.hard { " (drops the frame)" } else { "" }
-        )
-    };
-    if let Some(rule) = cfg.privacy.redact.iter().find(|r| rendered(r) == target) {
+    if let Some(rule) = cfg
+        .privacy
+        .redact
+        .iter()
+        .find(|r| appdata::render_redact(r) == target)
+    {
         let kept: Vec<screensense_core::config::RedactRule> = cfg
             .privacy
             .redact
