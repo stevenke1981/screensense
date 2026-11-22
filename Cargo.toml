@@ -24,6 +24,9 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "std"
 [workspace.lints.clippy]
 # Added in clippy 1.99. `chunks_exact(4)` over pixel buffers is clear as written.
 chunks_exact_to_as_chunks = "allow"
+# Clippy 1.99 flags `const { Cell::new(false) }` as "can be made const" although
+# it already is; the initializer is const, so the suggestion is unusable.
+missing_const_for_thread_local = "allow"
 
 [profile.release]
 opt-level = 3
