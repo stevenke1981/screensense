@@ -33,6 +33,56 @@ verified on real hardware, and what is still open.
 | 7. Release quality | done |
 | 8. Optional extras | done |
 
+## What 0.3.0 added, in one page
+
+ScreenSense 0.2.0 was a CLI-first tool with an optional status window. 0.3.0 makes
+that window the front end, without changing a single privacy rule: the daemon, the
+digest, the MCP server and the shell integration behave exactly as they did.
+
+**Nine pages.** Summary, Overview, History, Capture, Privacy, Agents, Settings,
+Diagnose, Data.
+
+**What a new user meets.** A six-step guide that explains what is recorded and
+what never is, lets them choose per program, checks text recognition and connects
+their AI tools — writing nothing until they confirm, and only ever adding
+protection.
+
+**What they can do afterwards.** Browse and search what was on screen, open the
+masked image, delete one record or one program's records, export to JSON or
+Markdown, add privacy rules with a live preview, schedule a pause for a meeting,
+change retention, theme and sign-in behaviour, and check for updates.
+
+**What holds it together.**
+
+- `crates/core/src/strings.rs` — every interface string, both languages, one file.
+  The Slint file has no user-visible text of its own and the build generates the
+  bridge.
+- `crates/core/src/edit.rs` — comment-preserving, fully validated edits to the
+  user's configuration. Every UI change goes through it, so a rule that would break
+  the file is refused before it is written.
+- `crates/core/src/privacy.rs` — now also parses scheduled pauses. A schedule can
+  only pause, is outside the rules hash, and cannot shorten a manual pause.
+- `crates/gui/src/{history,appdata,wizard,controller,crashlog}.rs` — the window's
+  data layer, the guide's state machine, and an error log that cannot carry screen
+  content.
+
+**Defects fixed on the way**, each with a test:
+
+1. `daemon start` hung its caller forever on Windows (handle inheritance).
+2. `max_images_mb` was written as a float, making the configuration unreadable.
+3. Rule removal matched a different rendering than the list showed.
+4. Multi-setting actions failed on their second write (stale baseline).
+5. The summary mapped two columns of a three-column query, so it was always empty.
+6. A mistyped pause time would have blocked recording entirely.
+7. `hour_of_day` accepted nonsense timestamps.
+
+**Test totals.** 103 CLI unit, 38 CLI integration, 388 core, 75 GUI, 32 platform
+(2 opt-in native Windows fixtures, both passing), plus `detached_stdio` and the two
+Windows end-to-end scripts. `--verify-ui` renders 27 screenshots and asserts the
+string table, history paging/search/delete/export, the image viewer, the privacy
+editor and schedule, agent install/restore/remove, the live MCP connection and the
+theme.
+
 ## Final verification (end of phase 8)
 
 Run on this machine, in this worktree, after the last commit:
