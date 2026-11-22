@@ -145,6 +145,12 @@ pub struct Sensor {
     mark: Option<MarkCache>,
     idle_since: Option<Ts>,
     paused_until: Option<Ts>,
+    /// True while a configured pause window keeps recording paused. Kept apart
+    /// from `paused_until` so a schedule never edits the user's own pause.
+    scheduled_pause: bool,
+    /// Test seam: the local (weekday, minute) to use instead of reading the
+    /// clock, so a schedule test does not depend on when it runs.
+    local_now: Option<(u8, u16)>,
 
     last_hb: Ts,
     last_hb_sig: Option<HbSig>,
@@ -200,6 +206,8 @@ impl Sensor {
             mark: None,
             idle_since: None,
             paused_until: None,
+            scheduled_pause: false,
+            local_now: None,
             last_hb: f64::NEG_INFINITY,
             last_hb_sig: None,
             last_cfg_check: f64::NEG_INFINITY,
@@ -211,6 +219,18 @@ impl Sensor {
         };
         s.notes = s.build_notes();
         s
+    }
+
+    /// Is a configured pause window active now? Uses the injected local time in
+    /// tests and the machine's clock in production.
+    fn scheduled_pause_active(&self) -> bool {
+        if self.privacy.schedule().is_empty() {
+            return false;
+        }
+        match self.local_now {
+            Some((weekday, minute)) => self.privacy.schedule_pauses(weekday, minute),
+            None => self.privacy.schedule_pauses_now(),
+        }
     }
 
     fn cfg(&self) -> &Config {
@@ -291,6 +311,24 @@ impl Sensor {
             }
             Some(_) => self.store.set_paused_until(None)?,
             None => {}
+        }
+        // A scheduled pause (a weekly meeting, say) works exactly like a manual
+        // one while it lasts, but it never writes `control.paused_until`: the
+        // user's own pause stays untouched, so a schedule can never shorten it
+        // and ending a schedule never clears a manual pause.
+        if self.scheduled_pause_active() {
+            if !lock(&self.shared).paused {
+                self.close_span(now)?;
+            }
+            lock(&self.shared).paused = true;
+            self.scheduled_pause = true;
+            self.heartbeat(now)?;
+            return Ok(Flow::Continue);
+        }
+        if std::mem::take(&mut self.scheduled_pause) {
+            lock(&self.shared).paused = false;
+            // Reopen at the current window instead of waiting for the next change.
+            self.current = None;
         }
         if self.paused_until.take().is_some() {
             lock(&self.shared).paused = false;
@@ -602,6 +640,12 @@ impl Sensor {
                 .warnings()
                 .iter()
                 .map(|w| format!("privacy rule rejected: {w}")),
+        );
+        out.extend(
+            self.privacy
+                .schedule_warnings()
+                .iter()
+                .map(|w| format!("scheduled pause ignored: {w}")),
         );
         out.extend(self.platform_notes.iter().cloned());
         if !self.can_capture {
@@ -1825,6 +1869,83 @@ mod tests {
         assert_eq!(looks.len(), 1);
         assert_eq!(r.hb().paused_until, None);
         assert!(!lock(&r.shared).paused);
+    }
+
+    #[test]
+    fn a_scheduled_pause_stops_recording_without_touching_the_manual_pause() {
+        // Monday 09:15 local, inside the configured 09:00-09:30 window.
+        let cfg = "[privacy]
+schedule = [{ from = \"09:00\", to = \"09:30\", days = [\"mon\"] }]
+";
+        let mut r = rig_opts(cfg, true);
+        r.sensor.local_now = Some((0, 9 * 60 + 15));
+        r.plat.show(&window(1, "wezterm", "cargo build - proj"));
+        r.sensor.tick(T0);
+        let looks = r.run(1.0, 5.0);
+        assert!(looks.is_empty(), "no looks inside a scheduled pause");
+        assert!(r.spans().is_empty(), "no window is tracked inside it");
+        assert!(lock(&r.shared).paused);
+        assert_eq!(
+            r.store.control().unwrap().paused_until,
+            None,
+            "a schedule must not write the user's own pause"
+        );
+        assert_eq!(r.hb().paused_until, None);
+
+        // The window ends: recording resumes by itself.
+        r.sensor.local_now = Some((0, 9 * 60 + 30));
+        r.sensor.tick(T0 + 6.0);
+        assert!(!lock(&r.shared).paused);
+        assert_eq!(r.spans().len(), 1);
+        assert_eq!(
+            r.store.control().unwrap().paused_until,
+            None,
+            "and it does not leave a pause behind"
+        );
+    }
+
+    #[test]
+    fn a_scheduled_pause_never_shortens_a_manual_pause() {
+        let cfg = "[privacy]
+schedule = [{ from = \"09:00\", to = \"09:30\", days = [] }]
+";
+        let mut r = rig_opts(cfg, true);
+        r.sensor.local_now = Some((0, 9 * 60 + 15));
+        r.store.set_paused_until(Some(T0 + 600.0)).unwrap();
+        r.plat.show(&window(1, "wezterm", "cargo build - proj"));
+        r.run(0.0, 3.0);
+        // The schedule ends, but the manual pause is still running.
+        r.sensor.local_now = Some((0, 10 * 60));
+        r.sensor.tick(T0 + 4.0);
+        assert_eq!(
+            r.store.control().unwrap().paused_until,
+            Some(T0 + 600.0),
+            "the manual pause is untouched"
+        );
+        assert!(lock(&r.shared).paused, "and recording is still paused");
+        assert!(r.spans().is_empty());
+    }
+
+    #[test]
+    fn setting_a_scheduled_pause_does_not_purge_history() {
+        let mut r = rig();
+        r.plat.show(&window(1, "wezterm", "cargo build - proj"));
+        r.sensor.tick(T0);
+        r.run(1.0, 2.0);
+        assert_eq!(r.spans().len(), 1);
+        // Rewrite the config with a schedule: the rules hash must not move.
+        let path = r.sensor.loaded.path.clone();
+        let text = std::fs::read_to_string(&path).unwrap_or_default();
+        let with_schedule = format!(
+            "{text}
+[privacy]
+schedule = [{{ from = \"22:00\", to = \"23:00\", days = [] }}]
+"
+        );
+        std::fs::write(&path, with_schedule).unwrap();
+        r.sensor.maybe_reload_config(T0 + 30.0).unwrap();
+        assert_eq!(r.spans().len(), 1, "history survives a schedule change");
+        assert!(!r.sensor.privacy.schedule().is_empty());
     }
 
     #[test]

@@ -10,6 +10,7 @@ pub mod budget;
 pub mod config;
 pub mod detect;
 pub mod digest;
+pub mod edit;
 pub mod error;
 pub mod gate;
 pub mod i18n;

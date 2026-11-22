@@ -15,7 +15,7 @@
 //! * A built-in that fails to compile is reported through `warnings()` rather
 //!   than panicking; a unit test asserts there are none.
 
-use crate::config::{AppsConfig, PrivacyConfig};
+use crate::config::{AppsConfig, PrivacyConfig, ScheduleConfig};
 use crate::types::{AppClass, LineBoxes, PxRect, Tier};
 use regex::{Regex, RegexBuilder};
 use std::collections::HashSet;
@@ -870,7 +870,112 @@ pub struct Privacy {
     keywords: Vec<String>,
     rules: Vec<Rule>,
     unknown_browser_full: bool,
+    /// Problems with the configured pause windows. Separate from `warnings` on
+    /// purpose: a mistyped time must not block recording, because blocking would
+    /// also stop the privacy rules from running over stored history.
+    schedule_warnings: Vec<String>,
+    /// Pause windows, already parsed into minutes-of-day. Deliberately not part of
+    /// `hash`: a schedule decides *when* recording happens, not *what* may be
+    /// recorded, so changing one must not purge history.
+    schedule: Vec<ScheduleWindow>,
     hash: String,
+}
+
+/// A parsed recurring pause window.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScheduleWindow {
+    /// Minutes after local midnight.
+    pub from: u16,
+    /// Minutes after local midnight; `<= from` means the window crosses midnight.
+    pub to: u16,
+    /// Weekdays the window starts on, `0` = Monday. Empty means every day.
+    pub days: Vec<u8>,
+}
+
+/// The local weekday (0 = Monday) and minute after local midnight, if the local
+/// time can be read at all.
+pub fn local_weekday_minute() -> Option<(u8, u16)> {
+    use chrono::{Datelike, Local, Timelike};
+    let now = Local::now();
+    let weekday = u8::try_from(now.weekday().num_days_from_monday()).ok()?;
+    let minute = u16::try_from(now.hour())
+        .ok()?
+        .checked_mul(60)?
+        .checked_add(u16::try_from(now.minute()).ok()?)?;
+    Some((weekday, minute))
+}
+
+/// `HH:MM` → minutes after midnight. Anything else is not a time.
+fn parse_hhmm(text: &str) -> Option<u16> {
+    let bytes = text.trim().as_bytes();
+    if bytes.len() != 5 || bytes[2] != b':' {
+        return None;
+    }
+    let digits = [bytes[0], bytes[1], bytes[3], bytes[4]];
+    if !digits.iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    let hour = u16::from(bytes[0] - b'0') * 10 + u16::from(bytes[1] - b'0');
+    let minute = u16::from(bytes[3] - b'0') * 10 + u16::from(bytes[4] - b'0');
+    (hour < 24 && minute < 60).then_some(hour * 60 + minute)
+}
+
+/// Parse the configured pause windows, reporting each bad one as a warning.
+///
+/// A bad window does not block recording: it is simply not a pause, and a
+/// warning tells the user. Blocking everything because a pause time is mistyped
+/// would stop the privacy rules from running over stored history, which is the
+/// more important job.
+fn parse_schedule(cfg: &[ScheduleConfig], warnings: &mut Vec<String>) -> Vec<ScheduleWindow> {
+    let mut out = Vec::new();
+    for (i, entry) in cfg.iter().enumerate() {
+        let Some(from) = parse_hhmm(&entry.from) else {
+            warnings.push(format!(
+                "schedule[{i}]: `{}` is not a time (HH:MM)",
+                entry.from
+            ));
+            continue;
+        };
+        let Some(to) = parse_hhmm(&entry.to) else {
+            warnings.push(format!(
+                "schedule[{i}]: `{}` is not a time (HH:MM)",
+                entry.to
+            ));
+            continue;
+        };
+        if from == to {
+            warnings.push(format!(
+                "schedule[{i}]: the start and end are the same time"
+            ));
+            continue;
+        }
+        let mut days = Vec::new();
+        let mut bad = false;
+        for day in &entry.days {
+            match day.trim().to_ascii_lowercase().as_str() {
+                "mon" => days.push(0u8),
+                "tue" => days.push(1),
+                "wed" => days.push(2),
+                "thu" => days.push(3),
+                "fri" => days.push(4),
+                "sat" => days.push(5),
+                "sun" => days.push(6),
+                other => {
+                    warnings.push(format!(
+                        "schedule[{i}]: `{other}` is not a weekday (mon..sun)"
+                    ));
+                    bad = true;
+                }
+            }
+        }
+        if bad {
+            continue;
+        }
+        days.sort_unstable();
+        days.dedup();
+        out.push(ScheduleWindow { from, to, days });
+    }
+    out
 }
 
 /// Lower-case, directory-less, `.exe`-less app name, so `Chrome.EXE`,
@@ -1101,6 +1206,12 @@ impl Privacy {
         );
 
         let hash = format!("{:016x}", fnv1a64(b.canon.as_bytes()));
+        // A schedule only decides *when* recording happens. It is validated like
+        // the other rules (a bad time is reported) but left out of the hash, so
+        // adding a meeting window does not purge a single stored row. It is
+        // parsed after the hash for exactly that reason.
+        let mut schedule_warnings = Vec::new();
+        let schedule = parse_schedule(&cfg.schedule, &mut schedule_warnings);
         Privacy {
             blocked: !b.warnings.is_empty(),
             warnings: b.warnings,
@@ -1118,6 +1229,8 @@ impl Privacy {
             keywords,
             rules,
             unknown_browser_full,
+            schedule_warnings,
+            schedule,
             hash,
         }
     }
@@ -1191,6 +1304,54 @@ impl Privacy {
             }
         }
         c(Tier::Full, TierReason::Allowed)
+    }
+
+    /// The parsed pause windows, for a caller that wants to show them.
+    pub fn schedule(&self) -> &[ScheduleWindow] {
+        &self.schedule
+    }
+
+    /// Is a configured pause window active right now (local time)?
+    ///
+    /// Uses the machine's local clock, because a schedule is something the user
+    /// wrote in their own time zone. A clock that cannot be read counts as
+    /// "not paused": a schedule only ever pauses, so this cannot widen recording.
+    pub fn schedule_pauses_now(&self) -> bool {
+        if self.schedule.is_empty() {
+            return false;
+        }
+        let Some((weekday, minute)) = local_weekday_minute() else {
+            return false;
+        };
+        self.schedule_pauses(weekday, minute)
+    }
+
+    /// Problems with the configured pause windows. These are shown to the user
+    /// but do not block recording or history output.
+    pub fn schedule_warnings(&self) -> &[String] {
+        &self.schedule_warnings
+    }
+
+    /// Is `now` (a local time) inside one of the configured pause windows?
+    ///
+    /// `weekday` is 0 for Monday … 6 for Sunday, `minute_of_day` is minutes after
+    /// local midnight. A window whose `to` is at or before its `from` runs past
+    /// midnight: the part after midnight belongs to the previous day's window,
+    /// which is why the check looks at yesterday for that half.
+    pub fn schedule_pauses(&self, weekday: u8, minute_of_day: u16) -> bool {
+        let weekday = weekday % 7;
+        self.schedule.iter().any(|w| {
+            let applies = |day: u8| w.days.is_empty() || w.days.contains(&day);
+            if w.from < w.to {
+                // Same-day window.
+                applies(weekday) && minute_of_day >= w.from && minute_of_day < w.to
+            } else {
+                // Crosses midnight: the evening half belongs to today, the morning
+                // half to the window that started yesterday.
+                (applies(weekday) && minute_of_day >= w.from)
+                    || (applies((weekday + 6) % 7) && minute_of_day < w.to)
+            }
+        })
     }
 
     /// Would this on-screen text make the frame unusable?
@@ -1390,6 +1551,128 @@ fn cap_chars(s: &str, max: usize) -> String {
 
 #[cfg(test)]
 mod tests {
+    use crate::config::ScheduleConfig;
+
+    fn schedule_privacy(entries: Vec<ScheduleConfig>) -> Privacy {
+        let cfg = crate::config::PrivacyConfig {
+            schedule: entries,
+            ..Default::default()
+        };
+        Privacy::new(&cfg, &Default::default())
+    }
+
+    fn window(from: &str, to: &str, days: &[&str]) -> ScheduleConfig {
+        ScheduleConfig {
+            from: from.into(),
+            to: to.into(),
+            days: days.iter().map(|d| d.to_string()).collect(),
+        }
+    }
+
+    #[test]
+    fn a_same_day_window_pauses_only_inside_it() {
+        let p = schedule_privacy(vec![window("09:00", "09:30", &[])]);
+        assert!(p.schedule_pauses(2, 9 * 60));
+        assert!(p.schedule_pauses(2, 9 * 60 + 29));
+        assert!(!p.schedule_pauses(2, 9 * 60 + 30), "the end is exclusive");
+        assert!(!p.schedule_pauses(2, 8 * 60 + 59));
+        assert!(!p.schedule_pauses(2, 10 * 60));
+    }
+
+    #[test]
+    fn a_window_across_midnight_covers_both_calendar_days() {
+        // Friday 22:00 -> Saturday 02:00
+        let p = schedule_privacy(vec![window("22:00", "02:00", &["fri"])]);
+        assert!(p.schedule_pauses(4, 22 * 60), "Friday evening");
+        assert!(p.schedule_pauses(4, 23 * 60 + 59));
+        assert!(p.schedule_pauses(5, 0), "Saturday just after midnight");
+        assert!(p.schedule_pauses(5, 60), "Saturday 01:00");
+        assert!(!p.schedule_pauses(5, 120), "Saturday 02:00 ends it");
+        assert!(
+            !p.schedule_pauses(3, 23 * 60),
+            "Thursday evening is not the window"
+        );
+        assert!(
+            !p.schedule_pauses(6, 60),
+            "Sunday morning is not the window"
+        );
+    }
+
+    #[test]
+    fn weekday_names_select_their_own_days_only() {
+        let p = schedule_privacy(vec![window("10:00", "11:00", &["mon", "wed"])]);
+        assert!(p.schedule_pauses(0, 10 * 60 + 30));
+        assert!(p.schedule_pauses(2, 10 * 60 + 30));
+        assert!(!p.schedule_pauses(1, 10 * 60 + 30));
+        assert!(!p.schedule_pauses(0, 12 * 60));
+    }
+
+    #[test]
+    fn an_empty_day_list_means_every_day() {
+        let p = schedule_privacy(vec![window("10:00", "11:00", &[])]);
+        for day in 0..7 {
+            assert!(p.schedule_pauses(day, 10 * 60 + 5), "day {day}");
+        }
+    }
+
+    #[test]
+    fn overlapping_windows_pause_whenever_any_of_them_does() {
+        let p = schedule_privacy(vec![
+            window("09:00", "10:00", &[]),
+            window("14:00", "15:00", &[]),
+        ]);
+        assert!(p.schedule_pauses(1, 9 * 60 + 30));
+        assert!(p.schedule_pauses(1, 14 * 60 + 30));
+        assert!(!p.schedule_pauses(1, 12 * 60));
+    }
+
+    #[test]
+    fn a_mistyped_window_is_reported_but_does_not_block_recording() {
+        let p = schedule_privacy(vec![
+            window("09:00", "nine", &[]),
+            window("25:00", "26:00", &[]),
+            window("11:00", "11:00", &[]),
+            window("12:00", "13:00", &["funday"]),
+            window("10:00", "11:00", &[]),
+        ]);
+        // The valid entry still works, and the privacy rules are not blocked.
+        assert!(p.schedule_pauses(0, 10 * 60 + 30));
+        assert_eq!(
+            p.schedule_warnings().len(),
+            4,
+            "{:?}",
+            p.schedule_warnings()
+        );
+        assert!(
+            p.warnings().is_empty(),
+            "a bad pause time must not become a privacy warning: {:?}",
+            p.warnings()
+        );
+        assert!(p.is_usable(), "a bad pause time must not block recording");
+    }
+
+    #[test]
+    fn a_schedule_never_changes_the_rules_hash() {
+        let with = schedule_privacy(vec![window("09:00", "10:00", &[])]);
+        let without = schedule_privacy(Vec::new());
+        assert_eq!(
+            with.rules_hash(),
+            without.rules_hash(),
+            "a pause window must not purge stored history"
+        );
+    }
+
+    #[test]
+    fn no_schedule_means_no_pause() {
+        let p = schedule_privacy(Vec::new());
+        assert!(p.schedule().is_empty());
+        for day in 0..7 {
+            for minute in [0u16, 60, 12 * 60, 23 * 60 + 59] {
+                assert!(!p.schedule_pauses(day, minute));
+            }
+        }
+    }
+
     #[test]
     fn gui_configuration_window_never_gets_full_capture_tier() {
         let privacy = p();

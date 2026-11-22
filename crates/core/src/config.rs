@@ -120,6 +120,9 @@ pub struct PrivacyConfig {
     pub sensitive_keywords: Vec<String>,
     /// Commands and paths matching these are hidden.
     pub hidden_path_regex: Vec<String>,
+    /// Times of day at which recording pauses by itself. Additive and
+    /// pause-only: a schedule can never widen what is recorded.
+    pub schedule: Vec<ScheduleConfig>,
     pub redact: Vec<RedactRule>,
     /// What to do with a browser window whose private-browsing state cannot be
     /// determined: `title_only` (safe default) or `full`.
@@ -137,9 +140,45 @@ impl Default for PrivacyConfig {
             sensitive_text_regex: vec![],
             sensitive_keywords: vec![],
             hidden_path_regex: vec![],
+            schedule: vec![],
             redact: vec![],
             unknown_browser: "title_only".into(),
         }
+    }
+}
+
+/// One recurring pause window. `from` and `to` are `HH:MM` local time; `to` at or
+/// before `from` means the window runs past midnight. Empty `days` means every day.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default)]
+#[serde(default, deny_unknown_fields)]
+pub struct ScheduleConfig {
+    pub from: String,
+    pub to: String,
+    pub days: Vec<String>,
+}
+
+impl ScheduleConfig {
+    /// The weekdays this window applies to, as sorted lower-case names. An empty
+    /// or unrecognised list means every day, which is the safer reading for a
+    /// pause (a window that always pauses cannot record more than intended).
+    pub fn weekdays(&self) -> Vec<&'static str> {
+        let mut out: Vec<&'static str> = self
+            .days
+            .iter()
+            .filter_map(|d| match d.trim().to_ascii_lowercase().as_str() {
+                "mon" => Some("mon"),
+                "tue" => Some("tue"),
+                "wed" => Some("wed"),
+                "thu" => Some("thu"),
+                "fri" => Some("fri"),
+                "sat" => Some("sat"),
+                "sun" => Some("sun"),
+                _ => None,
+            })
+            .collect();
+        out.sort_unstable();
+        out.dedup();
+        out
     }
 }
 
