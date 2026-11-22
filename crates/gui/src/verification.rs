@@ -472,6 +472,89 @@ fn exercise(ui: &AppWindow, service: &mut Service, output: &Path) -> Result<()> 
         }
     }
 
+    // Agents: the real detection, preview, install, restore and connection test,
+    // against a temporary home directory (never the user's own settings).
+    {
+        let home = output.join("agent-home");
+        for dir in [".claude", ".codex", ".gemini", ".config/opencode"] {
+            std::fs::create_dir_all(home.join(dir))?;
+        }
+        std::fs::write(home.join(".claude/settings.json"), "{
+  \"model\": \"opus\"
+}
+")?;
+        let states = crate::appdata::agent_states(&home);
+        if states.len() != 4 {
+            bail!("expected four supported tools, found {}", states.len());
+        }
+        if !states.iter().all(|s| s.installed) {
+            bail!("the synthetic home should look installed for every tool");
+        }
+        if states.iter().any(|s| s.connected) {
+            bail!("nothing should be connected before the install");
+        }
+        // The preview is what the install would write, and it names this binary.
+        let preview = crate::appdata::agent_preview(screensense_core::integrations::Agent::Claude)?;
+        if !preview.contains("hook") {
+            bail!("the Claude Code preview does not contain the hook entry: {preview}");
+        }
+        let outcome = crate::appdata::agent_apply(
+            screensense_core::integrations::Agent::Claude,
+            &home,
+            false,
+        )?;
+        if outcome.skipped || outcome.backup.is_none() {
+            bail!("installing Claude Code did not back up the existing settings file");
+        }
+        let after = crate::appdata::agent_states(&home);
+        if !after[0].connected {
+            bail!("Claude Code does not report as connected after the install");
+        }
+        // The user's own key survived the edit.
+        let text = std::fs::read_to_string(home.join(".claude/settings.json"))?;
+        if !text.contains("opus") {
+            bail!("installing the hook lost an unrelated setting: {text}");
+        }
+        // Restore puts the original back and keeps the current file.
+        let backups = crate::appdata::agent_backups(screensense_core::integrations::Agent::Claude, &home);
+        if backups.is_empty() {
+            bail!("no backup was recorded");
+        }
+        crate::appdata::agent_restore(
+            screensense_core::integrations::Agent::Claude,
+            &home,
+            &backups[0],
+        )?;
+        let restored = std::fs::read_to_string(home.join(".claude/settings.json"))?;
+        if restored.contains("hooks") {
+            bail!("the restore left the hook entry in place: {restored}");
+        }
+        // Removing an entry that is there reports success and leaves plain JSON.
+        crate::appdata::agent_apply(
+            screensense_core::integrations::Agent::Codex,
+            &home,
+            false,
+        )?;
+        crate::appdata::agent_apply(
+            screensense_core::integrations::Agent::Codex,
+            &home,
+            true,
+        )?;
+        let codex = std::fs::read_to_string(home.join(".codex/hooks.json"))?;
+        if codex.contains("UserPromptSubmit") {
+            bail!("the removal left the hook entry behind: {codex}");
+        }
+        // The connection test starts the real MCP server as a separate process.
+        match crate::appdata::agent_test(std::time::Duration::from_secs(5)) {
+            Ok(tools) => {
+                if tools != 7 {
+                    bail!("the MCP server answered with {tools} tools, expected 7");
+                }
+            }
+            Err(e) => bail!("the connection test failed: {e:#}"),
+        }
+    }
+
     // The new pages render, in both languages.
     for (page, zh, en) in [
         (1, "14-history-zh.png", "15-history-en.png"),

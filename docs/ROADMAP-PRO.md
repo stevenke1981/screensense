@@ -24,7 +24,7 @@ Rules that hold for every phase (from [DESIGN.md](DESIGN.md) and
 | 1. Inventory and Windows verification | done |
 | 2. First-run experience | done |
 | 3. History browsing and search | done |
-| 4. One-click agent integration | planned |
+| 4. One-click agent integration | done |
 | 5. Privacy and security hardening | planned |
 | 6. Professional quality | planned |
 | 7. Release quality | planned |
@@ -212,11 +212,31 @@ whether one exists.
 
 ## Phase 4 — One-click agent integration
 
-Planned work:
+Done:
 
-- The settings page detects Claude Code, Codex CLI, Gemini CLI, OpenCode and
-  sigma, shows the exact JSON that would be written, backs up the file first,
-  writes it, can restore the backup, and has a connection test.
+- An Agents page lists Claude Code, Codex CLI, Gemini CLI and OpenCode with three
+  states: not installed, found but not connected, connected. The state is read
+  from the tool's own settings file, so an entry added by hand still counts.
+- The exact entry is previewed before anything is written
+  (`integrations::manual_snippet`, the same function the install uses). Installing
+  backs the file up first, changes only ScreenSense's own entry and keeps every
+  other key: a test asserts an unrelated `"model": "opus"` survives.
+- Restore puts the newest backup back, and keeps the file it replaces as another
+  backup so the restore is itself reversible. It goes through a confirmation that
+  says the tool has to be restarted.
+- "Test connection" starts `screensense mcp` as a separate process, sends
+  `initialize` and `tools/list`, and reports how many tools answered (7). It is a
+  real round trip, not an in-process shortcut.
+- Disconnect removes only ScreenSense's entry and leaves plain JSON behind.
+- sigma is not supported: it uses its own agent schema, and ScreenSense has no
+  verified writer for it. The Agents page does not claim otherwise; the owner has
+  to decide whether to add it (see the table at the top of this file).
+
+Verification: the `--verify-ui` run creates a temporary home with all four tool
+directories, installs Claude Code, checks the backup and the untouched setting,
+restores it, installs and removes Codex, and runs the live MCP connection test.
+The user's real `~/.claude/settings.json` and `~/.codex/hooks.json` were checked
+afterwards and contain no ScreenSense entry and no backup files.
 
 ## Phase 5 — Privacy and security hardening
 
