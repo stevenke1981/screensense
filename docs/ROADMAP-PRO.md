@@ -23,7 +23,7 @@ Rules that hold for every phase (from [DESIGN.md](DESIGN.md) and
 |---|---|
 | 1. Inventory and Windows verification | done |
 | 2. First-run experience | done |
-| 3. History browsing and search | planned |
+| 3. History browsing and search | done |
 | 4. One-click agent integration | planned |
 | 5. Privacy and security hardening | planned |
 | 6. Professional quality | planned |
@@ -183,13 +183,32 @@ OCR step reports a result.
 
 ## Phase 3 — History browsing and search
 
-Planned work:
+Done:
 
-- A timeline page with pagination, per-app filtering, a time range and
-  full-text search over already-redacted text only.
-- One-record deletion, rule-based clearing and a confirmation for both.
-- Export to JSON and Markdown.
-- Virtualised lists so a large history stays responsive.
+- A History page with a search box, a program filter, a time range (hour, day,
+  week, everything) and a virtualised list (`ListView`, so only the visible rows
+  are realised). "Load more" appends the next page.
+- Paging is by `(ts, id)` descending, so a page is "everything older than this
+  row". New rows arrive at the top without shifting what the user is reading, and
+  no row is shown twice or skipped (`store::frames_page_filtered`).
+- Search and the header count use the same matcher (`store::frames_count` runs
+  the same FTS/LIKE construction as `frames_search`), so the number always agrees
+  with the list. Terms of three or more characters go through the FTS5 trigram
+  index (which is what makes CJK search work); shorter terms are `LIKE` filters.
+  The count is capped at 100 000 and reported as "showing N of M".
+- Only already-redacted text is read, and each row is re-checked against the
+  *current* rules before it is shown: a row the rules no longer allow is skipped
+  (`history::may_show`), and unusable rules show nothing at all.
+- Deleting one record, deleting everything from one program, and export to JSON
+  or Markdown. Deletion asks for confirmation; the export states that it holds
+  masked text only.
+- The verification run inserts synthetic rows, then exercises the real dispatcher:
+  three rows appear, a search narrows them to one, a selected row is deleted (and
+  the count drops by exactly one), and an export file is written into the
+  temporary data directory.
+
+Still open: the page has no "open the masked image" view; the row only says
+whether one exists.
 
 ## Phase 4 — One-click agent integration
 

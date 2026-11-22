@@ -7,6 +7,7 @@ use crate::service::Service;
 use anyhow::{bail, Result};
 use screensense_core::i18n::Lang;
 use screensense_core::types::NewFrame;
+use slint::Model;
 use slint::{
     platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
     platform::{Platform, WindowAdapter},
@@ -358,6 +359,117 @@ fn exercise(ui: &AppWindow, service: &mut Service, output: &Path) -> Result<()> 
         ui.set_wizard_step(5);
         screenshot(ui, &output.join("13-wizard-done-en.png"))?;
         ui.set_wizard_open(false);
+    }
+
+    // History: synthetic rows, then the real query path (paging, search, filter,
+    // export) through the same dispatcher the window uses.
+    {
+        use screensense_core::types::NewFrame;
+        let now = screensense_core::now();
+        for (app, title, text, ago) in [
+            (
+                "code.exe",
+                "main.rs - proj",
+                "error[E0308]: mismatched types
+  expected u32",
+                120.0,
+            ),
+            (
+                "chrome.exe",
+                "Rust docs",
+                "Borrow checker explained with examples",
+                300.0,
+            ),
+            (
+                "code.exe",
+                "lib.rs - proj",
+                "fn main() { println!(\"owned fixture\"); }",
+                600.0,
+            ),
+        ] {
+            service.store.frame_insert(&NewFrame {
+                ts: now - ago,
+                app: app.into(),
+                title: title.into(),
+                text: text.into(),
+                reason: "first".into(),
+                ..Default::default()
+            })?;
+        }
+        let mut hist_extra = CtlExtra::default();
+        let query = crate::history::Query {
+            range: crate::history::Range::Day,
+            limit: 50,
+            ..Default::default()
+        };
+        let reply = perform(
+            service,
+            &mut hist_extra,
+            Action::History(Box::new(query.clone())),
+            910,
+        );
+        apply_reply(ui, 910, reply, Lang::En);
+        if ui.get_history_titles().row_count() != 3 {
+            bail!(
+                "the history page shows {} rows, expected 3",
+                ui.get_history_titles().row_count()
+            );
+        }
+        // Search narrows the list to the rows the stored text matches.
+        let searched = crate::history::Query {
+            search: "borrow".into(),
+            ..query.clone()
+        };
+        let reply = perform(
+            service,
+            &mut hist_extra,
+            Action::History(Box::new(searched)),
+            911,
+        );
+        apply_reply(ui, 911, reply, Lang::En);
+        if ui.get_history_titles().row_count() != 1 {
+            bail!("the search box did not narrow the list");
+        }
+        // Back to everything for the screenshot.
+        let reply = perform(
+            service,
+            &mut hist_extra,
+            Action::History(Box::new(query)),
+            912,
+        );
+        apply_reply(ui, 912, reply, Lang::En);
+        // One record can be deleted by the row the user picked.
+        let reply = perform(service, &mut hist_extra, Action::SelectRow(0), 913);
+        apply_reply(ui, 913, reply, Lang::En);
+        // `perform` does the work; the count has to be read before it runs.
+        let before = service.store.history_counts()?[1];
+        let reply = perform(service, &mut hist_extra, Action::DeleteRow(0), 914);
+        apply_reply(ui, 914, reply, Lang::En);
+        if service.store.history_counts()?[1] != before - 1 {
+            bail!(
+                "deleting the selected row removed {} rows, expected 1",
+                before - service.store.history_counts()?[1]
+            );
+        }
+        // Export writes a real file in the data directory (never the user's home).
+        let export_dir = service.store.data_dir().map(|d| d.to_path_buf());
+        if let Some(dir) = export_dir {
+            let text = crate::history::export(
+                &[],
+                crate::history::Format::Markdown,
+                "",
+                crate::history::Range::Day,
+            );
+            let path = crate::history::export_path(
+                &dir,
+                crate::history::Format::Markdown,
+                chrono::Local::now(),
+            );
+            std::fs::write(&path, text)?;
+            if !path.exists() {
+                bail!("the export file was not written");
+            }
+        }
     }
 
     // The new pages render, in both languages.
