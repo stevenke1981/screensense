@@ -27,8 +27,9 @@ use windows::Win32::UI::HiDpi::{
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumChildWindows, GetClassNameW, GetForegroundWindow, GetWindowRect, GetWindowTextLengthW,
-    GetWindowTextW, GetWindowThreadProcessId, IsHungAppWindow, IsIconic, IsWindow,
+    EnumChildWindows, EnumWindows, GetClassNameW, GetForegroundWindow, GetWindowRect,
+    GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsHungAppWindow, IsIconic,
+    IsWindow, IsWindowVisible,
 };
 use windows::UI::Notifications::{ToastNotification, ToastNotificationManager};
 
@@ -240,6 +241,50 @@ impl Platform for WinPlatform {
         };
         self.private_cache.put(key, answer, Instant::now());
         answer
+    }
+
+    /// Top-level windows that are visible, have a title and a taskbar presence.
+    /// Returns executable names only, sorted and de-duplicated.
+    fn running_apps(&mut self) -> Vec<String> {
+        struct Sink(Vec<(u32, HWND)>);
+        /// Collect one visible top-level window per process.
+        unsafe extern "system" fn collect(hwnd: HWND, lparam: LPARAM) -> BOOL {
+            // SAFETY: `lparam` is the pointer `running_apps` passed in; it outlives
+            // the enumeration and `EnumWindows` calls this on this thread only.
+            let sink = unsafe { &mut *(lparam.0 as *mut Sink) };
+            if !unsafe { IsWindowVisible(hwnd) }.as_bool() {
+                return BOOL(1);
+            }
+            // A zero-length title is a helper or cloaked window, not something the
+            // user can point at.
+            if unsafe { GetWindowTextLengthW(hwnd) } == 0 {
+                return BOOL(1);
+            }
+            let mut pid = 0u32;
+            // SAFETY: `pid` is a valid out pointer.
+            unsafe {
+                GetWindowThreadProcessId(hwnd, Some(&mut pid));
+            }
+            if pid != 0 && !sink.0.iter().any(|(seen, _)| *seen == pid) {
+                sink.0.push((pid, hwnd));
+            }
+            BOOL(1)
+        }
+        let mut sink = Sink(Vec::new());
+        // SAFETY: the callback only touches the sink it is given, and the
+        // enumeration runs on this thread.
+        if unsafe { EnumWindows(Some(collect), LPARAM(&mut sink as *mut Sink as isize)) }.is_err() {
+            return Vec::new();
+        }
+        let mut names: Vec<String> = sink
+            .0
+            .into_iter()
+            .map(|(pid, _)| self.app_name(pid))
+            .filter(|name| !name.is_empty() && name != UNKNOWN_APP)
+            .collect();
+        names.sort_unstable_by_key(|n| n.to_ascii_lowercase());
+        names.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+        names
     }
 
     fn notify(&mut self, title: &str, body: &str) -> Result<()> {

@@ -1284,6 +1284,106 @@ impl Store {
         Ok((frames + errors) as u64)
     }
 
+    /// Delete every frame, error and command for one program, images included.
+    /// Returns the number of rows removed. Used by the window's "delete
+    /// everything from this program" action after its confirmation.
+    pub fn forget_app(&self, app: &str) -> crate::Result<u64> {
+        let tx = self.immediate()?;
+        let images: Vec<String> = {
+            let mut st =
+                tx.prepare_cached("SELECT image FROM frames WHERE app = ?1 AND image IS NOT NULL")?;
+            let rows = st.query_map(params![app], |r| r.get::<_, String>(0))?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        let frames = tx.execute("DELETE FROM frames WHERE app = ?1", params![app])?;
+        let errors = tx.execute("DELETE FROM errors WHERE app = ?1", params![app])?;
+        tx.commit()?;
+        for rel in &images {
+            // A locked file is retried by the next purge; the row is already gone.
+            if let Err(e) = self.remove_image(rel) {
+                self.scrub_deleted()?;
+                return Err(e);
+            }
+        }
+        Ok((frames + errors) as u64)
+    }
+
+    /// Frames newer than `since`, newest first, older than the `before` cursor
+    /// when one is given. `(ts, id)` keeps paging stable when rows arrive at the
+    /// top while the user reads.
+    pub fn frames_page_filtered(
+        &self,
+        since: Ts,
+        before: Option<(Ts, i64)>,
+        limit: usize,
+    ) -> crate::Result<Vec<Frame>> {
+        match before {
+            Some((ts, id)) => self.query_vec(
+                &format!(
+                    "SELECT {FRAME_COLS} FROM frames WHERE ts >= ?1 AND (ts < ?2 OR (ts = ?2 AND id < ?3))                      ORDER BY ts DESC, id DESC LIMIT ?4"
+                ),
+                params![since, ts, id, lim(limit)],
+                frame_row,
+            ),
+            None => self.query_vec(
+                &format!(
+                    "SELECT {FRAME_COLS} FROM frames WHERE ts >= ?1 ORDER BY ts DESC, id DESC LIMIT ?2"
+                ),
+                params![since, lim(limit)],
+                frame_row,
+            ),
+        }
+    }
+
+    /// How many frames match the window's filter, at most `cap` (a COUNT over a
+    /// huge table is not worth the wait for a number in a header).
+    ///
+    /// Uses the same matching as `frames_search`, so the number in the header
+    /// always agrees with what the list shows.
+    pub fn frames_count(&self, since: Ts, search: &str, app: &str, cap: u64) -> crate::Result<u64> {
+        let terms: Vec<&str> = search.split_whitespace().collect();
+        let fts = fts_query(search);
+        let mut args: Vec<Value> = Vec::new();
+        let mut sql = String::from("SELECT COUNT(*) FROM ");
+        if let Some(m) = &fts {
+            sql.push_str(
+                "frames_fts JOIN frames f ON f.id = frames_fts.rowid WHERE frames_fts MATCH ?1 AND f.ts >= ?2",
+            );
+            args.push(Value::Text(m.clone()));
+            args.push(Value::Real(since));
+        } else {
+            sql.push_str("frames f WHERE f.ts >= ?1");
+            args.push(Value::Real(since));
+        }
+        if !app.is_empty() {
+            args.push(Value::Text(app.to_string()));
+            sql.push_str(&format!(" AND lower(f.app) = lower(?{})", args.len()));
+        }
+        for t in &terms {
+            if fts.is_some() && !is_short(t) {
+                continue;
+            }
+            args.push(Value::Text(like_pattern(t)));
+            let n = args.len();
+            sql.push_str(&format!(
+                " AND (f.text LIKE ?{n} ESCAPE '\\' OR f.title LIKE ?{n} ESCAPE '\\')"
+            ));
+        }
+        let mut st = self.conn.prepare_cached(&sql)?;
+        let n: i64 = st.query_row(params_from_iter(args.iter()), |r| r.get(0))?;
+        // `COUNT(*)` returns one row, so a SQL `LIMIT` cannot cap it: cap here.
+        Ok((n.max(0) as u64).min(cap))
+    }
+
+    /// Distinct app names in the kept history, sorted.
+    pub fn frames_apps(&self, since: Ts) -> crate::Result<Vec<String>> {
+        let mut st = self
+            .conn
+            .prepare_cached("SELECT DISTINCT app FROM frames WHERE ts >= ?1 ORDER BY lower(app)")?;
+        let rows = st.query_map([since], |r| r.get::<_, String>(0))?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
     pub fn window_record_counts(&self, app: &str, title: &str) -> crate::Result<(u64, u64)> {
         let frames: i64 = self.conn.query_row(
             "SELECT COUNT(*) FROM frames WHERE app = ?1 AND title = ?2",
@@ -2298,6 +2398,112 @@ mod tests {
         assert_eq!(fts_query("建置失"), Some("\"建置失\"".into()));
         // short terms are dropped from the expression (frames_search filters them with LIKE)
         assert_eq!(fts_query("ab cde"), Some("\"cde\"".into()));
+    }
+
+    #[test]
+    fn filtered_paging_is_stable_and_skips_the_cursor_row() {
+        let s = mem();
+        for (i, ts) in [1.0, 2.0, 3.0, 4.0, 5.0].iter().enumerate() {
+            s.frame_insert(&NewFrame {
+                ts: *ts,
+                app: "fixture.exe".into(),
+                title: format!("t{i}"),
+                text: "synthetic".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        }
+        let first = s.frames_page_filtered(0.0, None, 2).unwrap();
+        assert_eq!(first.len(), 2);
+        assert_eq!(first[0].ts, 5.0);
+        let cursor = (first[1].ts, first[1].id);
+        let second = s.frames_page_filtered(0.0, Some(cursor), 10).unwrap();
+        assert_eq!(second.len(), 3, "the cursor row itself is not repeated");
+        assert_eq!(second[0].ts, 3.0);
+        // A new row at the top does not disturb an older page.
+        s.frame_insert(&NewFrame {
+            ts: 9.0,
+            app: "fixture.exe".into(),
+            title: "new".into(),
+            ..Default::default()
+        })
+        .unwrap();
+        let again = s.frames_page_filtered(0.0, Some(cursor), 10).unwrap();
+        assert_eq!(again.len(), 3);
+    }
+
+    #[test]
+    fn frame_count_applies_search_app_and_cap() {
+        let s = mem();
+        for (app, text) in [
+            ("code.exe", "borrow checker"),
+            ("code.exe", "nothing"),
+            ("chrome.exe", "borrow docs"),
+        ] {
+            s.frame_insert(&NewFrame {
+                ts: 10.0,
+                app: app.into(),
+                title: "t".into(),
+                text: text.into(),
+                ..Default::default()
+            })
+            .unwrap();
+        }
+        assert_eq!(s.frames_count(0.0, "", "", 1000).unwrap(), 3);
+        assert_eq!(s.frames_count(0.0, "borrow", "", 1000).unwrap(), 2);
+        assert_eq!(s.frames_count(0.0, "borrow", "code.exe", 1000).unwrap(), 1);
+        assert_eq!(s.frames_count(0.0, "", "CODE.EXE", 1000).unwrap(), 2);
+        assert_eq!(s.frames_count(0.0, "", "", 2).unwrap(), 2, "capped");
+    }
+
+    #[test]
+    fn frame_apps_lists_each_program_once_in_order() {
+        let s = mem();
+        for app in ["chrome.exe", "code.exe", "chrome.exe"] {
+            s.frame_insert(&NewFrame {
+                ts: 1.0,
+                app: app.into(),
+                ..Default::default()
+            })
+            .unwrap();
+        }
+        assert_eq!(
+            s.frames_apps(0.0).unwrap(),
+            vec!["chrome.exe".to_string(), "code.exe".to_string()]
+        );
+    }
+
+    #[test]
+    fn forget_app_deletes_that_program_only() {
+        let s = mem();
+        for app in ["code.exe", "chrome.exe", "code.exe"] {
+            s.frame_insert(&NewFrame {
+                ts: 1.0,
+                app: app.into(),
+                ..Default::default()
+            })
+            .unwrap();
+        }
+        s.error_upsert(
+            &NewError {
+                ts: 1.0,
+                key: "k".into(),
+                source: ErrorSource::Shell,
+                app: "code.exe".into(),
+                title: String::new(),
+                lines: vec!["synthetic".into()],
+                score: 50,
+                frame_id: None,
+                cmd: None,
+                exit_code: None,
+            },
+            30.0,
+            600.0,
+        )
+        .unwrap();
+        assert_eq!(s.forget_app("code.exe").unwrap(), 3, "2 frames + 1 error");
+        assert_eq!(s.history_counts().unwrap()[1], 1);
+        assert_eq!(s.history_counts().unwrap()[2], 0);
     }
 
     #[test]

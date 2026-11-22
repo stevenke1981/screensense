@@ -132,6 +132,16 @@ pub trait Platform: Send {
 
     /// Show a desktop notification. Best effort.
     fn notify(&mut self, title: &str, body: &str) -> Result<()>;
+
+    /// Applications that currently have a window on this desktop, for the
+    /// first-run chooser. Best effort: an empty list is always acceptable, and
+    /// callers must not treat it as "nothing is running".
+    ///
+    /// Only names are returned. Titles are deliberately left out: this runs
+    /// before the user has chosen what may be recorded.
+    fn running_apps(&mut self) -> Vec<String> {
+        Vec::new()
+    }
 }
 
 pub trait OcrEngine: Send {

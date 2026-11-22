@@ -144,6 +144,7 @@ impl From<ReplyOrIdError> for XErr {
 
 struct Atoms {
     net_active_window: Atom,
+    net_client_list: Atom,
     net_wm_name: Atom,
     utf8_string: Atom,
     net_wm_pid: Atom,
@@ -334,6 +335,28 @@ impl Conn {
         Ok(None)
     }
 
+    /// Applications with a window in `_NET_CLIENT_LIST`, which is what an EWMH
+    /// window manager considers managed. Without EWMH the list is empty, which
+    /// the caller must treat as "unknown", never as "nothing is running".
+    fn running_apps(&self) -> XResult<Vec<String>> {
+        let Some(list) = self.prop(self.root, self.atoms.net_client_list, AtomEnum::WINDOW)? else {
+            return Ok(Vec::new());
+        };
+        let mut names: Vec<String> = Vec::new();
+        for window in list.u32s() {
+            let Ok(info) = self.window_info(window) else {
+                continue;
+            };
+            if info.app.is_empty() || info.app == "unknown" {
+                continue;
+            }
+            names.push(info.app);
+        }
+        names.sort_unstable_by_key(|n| n.to_ascii_lowercase());
+        names.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+        Ok(names)
+    }
+
     fn foreground(&self) -> XResult<Option<WindowInfo>> {
         // Errors on the EWMH candidate other than a broken connection are
         // treated as "stale property": try the input focus instead.
@@ -503,13 +526,14 @@ impl Conn {
 }
 
 fn intern_atoms(conn: &RustConnection) -> XResult<Atoms> {
-    const NAMES: [&str; 6] = [
+    const NAMES: [&str; 7] = [
         "_NET_ACTIVE_WINDOW",
         "_NET_WM_NAME",
         "UTF8_STRING",
         "_NET_WM_PID",
         "_NET_WM_STATE",
         "_NET_WM_STATE_HIDDEN",
+        "_NET_CLIENT_LIST",
     ];
     let mut cookies = Vec::with_capacity(NAMES.len() + 1);
     for n in NAMES.iter().chain(std::iter::once(&"WM_STATE")) {
@@ -520,8 +544,9 @@ fn intern_atoms(conn: &RustConnection) -> XResult<Atoms> {
         ids.push(c.reply()?.atom);
     }
     match ids.as_slice() {
-        &[active, name, utf8, pid, state, hidden, wm_state] => Ok(Atoms {
+        &[active, name, utf8, pid, state, hidden, client_list, wm_state] => Ok(Atoms {
             net_active_window: active,
+            net_client_list: client_list,
             net_wm_name: name,
             utf8_string: utf8,
             net_wm_pid: pid,
@@ -773,6 +798,10 @@ impl Platform for X11Platform {
 
     fn foreground(&mut self) -> Option<WindowInfo> {
         self.run(|c| c.foreground()).ok().flatten()
+    }
+
+    fn running_apps(&mut self) -> Vec<String> {
+        self.run(|c| c.running_apps()).unwrap_or_default()
     }
 
     fn idle_seconds(&mut self) -> Option<f64> {

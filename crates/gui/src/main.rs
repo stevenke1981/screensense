@@ -7,6 +7,8 @@
 
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+#[allow(dead_code)] // the history UI lands in the next commit
+mod history;
 mod service;
 mod verification;
 
