@@ -19,6 +19,9 @@ Rules that hold for every phase (from [DESIGN.md](DESIGN.md) and
 
 ## Status
 
+All eight phases are complete. This section records what was built, what was
+verified on real hardware, and what is still open.
+
 | Phase | State |
 |---|---|
 | 1. Inventory and Windows verification | done |
@@ -29,6 +32,41 @@ Rules that hold for every phase (from [DESIGN.md](DESIGN.md) and
 | 6. Professional quality | done |
 | 7. Release quality | done |
 | 8. Optional extras | done |
+
+## Final verification (end of phase 8)
+
+Run on this machine, in this worktree, after the last commit:
+
+| Check | Result |
+|---|---|
+| `cargo fmt --all --check` | clean |
+| `cargo clippy --workspace --all-targets -- -D warnings` | clean |
+| `cargo test --workspace` | 103 CLI unit, 38 CLI integration, 388 core, 72 GUI, 32 platform (2 ignored, run below) |
+| `cargo test -p screensense-platform -- --ignored` | both native Windows fixtures pass (PrintWindow 885×205 + Windows OCR, 7 words; memory-only OCR) |
+| `cargo test -p screensense-platform --test detached_stdio` | passes; end-of-file in about 14 ms |
+| `scripts/verify-fixture.ps1` | capture 1328×439 in 55 ms, OCR 6 lines / 12 words, only the fixture's own window |
+| `scripts/verify-daemon.ps1 -Jiggle` | daemon start, heartbeat, tracking, capture, masked image, `status`, `recent`, stop, temporary data removed |
+| `screensense-gui --verify-ui` | 25 screenshots + every check listed in [GUI.md](GUI.md) |
+| `scripts/measure-performance.ps1` | see [PERFORMANCE.md](PERFORMANCE.md) |
+| `screensense-gui --verify-ui` with `SCREENSENSE_VERIFY_NETWORK=1` | the update check reaches GitHub Releases and reads the newest tag |
+
+No `screensense` process was left running after any of these.
+
+### What is still unverified
+
+These are stated plainly because the project's own rule is that unknown means "do
+not claim it":
+
+- Capture and OCR in real applications (Chrome, Edge, VS Code, Windows Terminal,
+  UWP apps), with covered or minimised windows, at other DPI scales, and on 4K.
+  Everything measured here used a window the test itself created.
+- The browser private-mode UI Automation probe against a real browser.
+- Toast notifications, PowerShell hook execution in a live profile, and a live
+  agent session.
+- The Inno installer's new uninstall question: the script compiles in CI and the
+  logic is straightforward, but it was not clicked through on this machine.
+- The portable mechanism is tested through `paths::portable_root`, but no portable
+  ZIP was produced.
 
 ## Decisions the user has to make
 
