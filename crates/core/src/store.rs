@@ -137,6 +137,11 @@ pub struct FrameHit {
     pub snippet: String,
 }
 
+/// The name [`Store::usage_by_app`] gives to time spent in windows whose title and
+/// text are hidden. The app name is not exposed either: the list answers "how long",
+/// and a hidden window should not become identifiable through it.
+pub const HIDDEN_USAGE: &str = "<hidden>";
+
 /// What a retention sweep removed.
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct SweepStats {
@@ -1384,6 +1389,62 @@ impl Store {
         Ok(n.max(0) as u64)
     }
 
+    /// How long each program was in front between `since` and `until`.
+    ///
+    /// A span is clipped to the window, so a visit that starts before `since`
+    /// only counts the part inside it. Ordered by time descending, so the busiest
+    /// program comes first. Rows whose tier is `hidden` are folded into one
+    /// entry: the app name is still known, and the point of the list is how long
+    /// the user spent, not what they were reading.
+    pub fn usage_by_app(&self, since: Ts, until: Ts) -> crate::Result<Vec<(String, f64)>> {
+        let mut st = self.conn.prepare_cached(
+            r#"SELECT app, tier,
+                      SUM(
+                        CASE WHEN MIN("end", ?2) - MAX(start, ?1) > 0.0
+                             THEN MIN("end", ?2) - MAX(start, ?1)
+                             ELSE 0.0 END
+                      ) AS seconds
+               FROM spans
+               WHERE "end" >= ?1 AND start <= ?2
+               GROUP BY app, tier
+               ORDER BY seconds DESC"#,
+        )?;
+        let rows = st.query_map(params![since, until], |r| {
+            let app: String = r.get(0)?;
+            let tier: String = r.get(1)?;
+            let seconds: f64 = r.get(2)?;
+            Ok((app, tier, seconds))
+        })?;
+        // One entry per program; hidden time is merged into a single row so a
+        // hidden window cannot be identified from the list.
+        let mut totals: std::collections::BTreeMap<String, f64> = std::collections::BTreeMap::new();
+        for (app, tier, seconds) in rows.flatten() {
+            if seconds <= 0.5 {
+                continue;
+            }
+            let key = if tier == "hidden" || app.is_empty() {
+                HIDDEN_USAGE.to_string()
+            } else {
+                app
+            };
+            *totals.entry(key).or_default() += seconds;
+        }
+        let mut out: Vec<(String, f64)> = totals.into_iter().collect();
+        out.sort_by(|a, b| b.1.total_cmp(&a.1));
+        Ok(out)
+    }
+
+    /// Spans that ended inside the window, for the daily summary.
+    pub fn spans_ended_between(&self, since: Ts, until: Ts) -> crate::Result<Vec<Span>> {
+        self.query_vec(
+            &format!(
+                r#"SELECT {SPAN_COLS} FROM spans WHERE "end" >= ?1 AND start <= ?2 ORDER BY start, id"#
+            ),
+            params![since, until],
+            span_row,
+        )
+    }
+
     /// Distinct app names in the kept history, sorted.
     pub fn frames_apps(&self, since: Ts) -> crate::Result<Vec<String>> {
         let mut st = self
@@ -2407,6 +2468,46 @@ mod tests {
         assert_eq!(fts_query("建置失"), Some("\"建置失\"".into()));
         // short terms are dropped from the expression (frames_search filters them with LIKE)
         assert_eq!(fts_query("ab cde"), Some("\"cde\"".into()));
+    }
+
+    #[test]
+    fn usage_by_app_clips_spans_to_the_window_and_ranks_them() {
+        let s = mem();
+        // 100-200 (100 s), one visit straddling the window start, one spanning
+        // several minutes, and a hidden window.
+        for (start, end, app, tier) in [
+            (100.0, 200.0, "code.exe", Tier::Full),
+            (50.0, 150.0, "chrome.exe", Tier::Full),
+            (150.0, 450.0, "code.exe", Tier::Full),
+            (150.0, 250.0, "bank.exe", Tier::Hidden),
+        ] {
+            let id = s.span_open(start, app, "t", tier).unwrap();
+            s.span_set_end(id, end).unwrap();
+        }
+        let all = s.spans_between(0.0, 1000.0).unwrap();
+        assert_eq!(all.len(), 4, "spans were not written: {all:?}");
+        let usage = s.usage_by_app(150.0, 300.0).unwrap();
+        let code = usage
+            .iter()
+            .find(|(app, _)| app == "code.exe")
+            .map(|(_, s)| *s)
+            .unwrap_or_else(|| panic!("code.exe missing from {usage:?}"));
+        // 150-200 (50 s inside) + 150-300 clipped at 300 (150 s) = 200 s.
+        assert!((code - 200.0).abs() < 0.01, "{usage:?}");
+        // A hidden window keeps its time but not its name.
+        assert!(
+            usage.iter().any(|(app, _)| app == HIDDEN_USAGE),
+            "the hidden window's time should still be counted: {usage:?}"
+        );
+        assert!(!usage.iter().any(|(app, _)| app == "bank.exe"));
+        // Busiest first.
+        assert_eq!(usage[0].0, "code.exe", "{usage:?}");
+    }
+
+    #[test]
+    fn usage_of_an_empty_window_is_empty() {
+        let s = mem();
+        assert!(s.usage_by_app(0.0, 100.0).unwrap().is_empty());
     }
 
     #[test]

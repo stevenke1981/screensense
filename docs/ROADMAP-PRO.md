@@ -28,7 +28,7 @@ Rules that hold for every phase (from [DESIGN.md](DESIGN.md) and
 | 5. Privacy and security hardening | done |
 | 6. Professional quality | done |
 | 7. Release quality | done |
-| 8. Optional extras | planned |
+| 8. Optional extras | done |
 
 ## Decisions the user has to make
 
@@ -357,7 +357,36 @@ publishing a release.
 
 ## Phase 8 — Optional extras
 
-Planned work:
+Done:
 
-- A daily summary page, per-app usage charts, theme choice and a portable
-  (no-install) ZIP.
+- **Summary page**: a period picker (today, yesterday, last seven days) with total
+  time in front, windows visited, errors seen, the busiest hour, and time per
+  program as a labelled bar list. Bars are a share of the busiest program, so
+  there is no invented axis. Hidden windows are counted together and never named:
+  `store::usage_by_app` groups them under `HIDDEN_USAGE` and the page shows that
+  as "Private windows (total)". Time is clipped to the period, so a visit that
+  started before it only contributes its overlapping part.
+- **Theme**: light, dark, or follow the system, stored under `gui.theme` and applied
+  at start-up and on change. The verification run renders the dark and light
+  variants.
+- **Portable copy**: if a file named `portable` (or `portable.txt`) sits next to
+  the executable, the database, images, logs and configuration live under that
+  directory instead of the user's profile (`paths::portable_root`). An installed
+  copy has no marker and is unaffected, and `SCREENSENSE_DATA` /
+  `SCREENSENSE_CONFIG` still win, so a portable copy can be pointed elsewhere.
+
+Not done, because it needs the owner: producing and publishing an actual portable
+ZIP as a release asset. The mechanism is in place and tested; packaging it is a
+release step.
+
+### Defects found while building phase 8
+
+- `store::usage_by_app` first mapped two columns of a three-column query, so every
+  row failed to map and the summary silently showed nothing. The test that expects
+  a named program caught it.
+- The busiest-hour loop walked per minute and could spin; it now computes the
+  overlap per hour boundary.
+- `hour_of_day` accepted `i64::MIN` (chrono does), so a corrupt timestamp would
+  have produced an hour instead of being rejected.
+- The theme preference could only follow the system until `Theme` became a real
+  exported global with an explicit `scheme` property.

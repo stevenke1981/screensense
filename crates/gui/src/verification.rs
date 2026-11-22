@@ -7,12 +7,12 @@ use crate::service::Service;
 use anyhow::{bail, Result};
 use screensense_core::i18n::Lang;
 use screensense_core::types::NewFrame;
-use slint::Model;
 use slint::{
     platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
     platform::{Platform, WindowAdapter},
     ComponentHandle,
 };
+use slint::{Global, Model};
 use std::{
     cell::{Cell, RefCell},
     fs,
@@ -123,7 +123,7 @@ fn exercise(ui: &AppWindow, service: &mut Service, output: &Path) -> Result<()> 
         bail!("confirmed cleanup did not recheck privacy and remove derived analysis");
     }
     // The configuration editor lives on the Settings page.
-    ui.set_page(5);
+    ui.set_page(6);
     screenshot(ui, &output.join("03-preferences-zh.png"))?;
     let baseline = ui.get_draft();
     ui.set_draft(format!("{baseline}\n# Owned accessibility edit\n").into());
@@ -231,7 +231,7 @@ fn exercise(ui: &AppWindow, service: &mut Service, output: &Path) -> Result<()> 
     let wipe_calls = Rc::new(Cell::new(0_u32));
     let counter = wipe_calls.clone();
     ui.on_wipe(move || counter.set(counter.get() + 1));
-    ui.set_page(7);
+    ui.set_page(8);
     ui.set_confirm_kind(2);
     ui.set_focus_return(2);
     screenshot(ui, &output.join("04-delete-confirmation-zh.png"))?;
@@ -604,6 +604,55 @@ enabled=false
         }
     }
 
+    // Summary: spans for the aggregation (frames carry the text, spans the time).
+    {
+        use screensense_core::types::Tier;
+        let now = screensense_core::now();
+        for (ago, seconds, app, tier) in [
+            (3600.0, 600.0, "code.exe", Tier::Full),
+            (1800.0, 300.0, "chrome.exe", Tier::Full),
+            (900.0, 120.0, "bank.exe", Tier::Hidden),
+        ] {
+            let id = service.store.span_open(now - ago, app, "fixture", tier)?;
+            service.store.span_set_end(id, now - ago + seconds)?;
+        }
+        let mut sum_extra = CtlExtra::default();
+        let reply = perform(service, &mut sum_extra, Action::Summary(2), 930);
+        apply_reply(ui, 930, reply, Lang::En);
+        if ui.get_summary_apps().row_count() == 0 {
+            bail!("the summary shows no programs for the last week");
+        }
+        if ui.get_summary_total() == "0 min" {
+            bail!("the summary total is zero");
+        }
+        // The bars are percentages of the busiest program, so the first is 100.
+        let first_bar = ui.get_summary_bars().row_data(0).unwrap_or(0.0);
+        if (first_bar - 100.0).abs() > 0.5 {
+            bail!("the busiest program's bar is {first_bar}, expected 100");
+        }
+        if ui.get_summary_visits() == "0" {
+            bail!("the summary reports no window visits");
+        }
+        // A hidden window is counted but never named.
+        use slint::Model;
+        let names: Vec<String> = (0..ui.get_summary_apps().row_count())
+            .filter_map(|i| ui.get_summary_apps().row_data(i).map(|s| s.to_string()))
+            .collect();
+        if names.contains(&"bank.exe".to_string()) {
+            bail!("the summary named a hidden window: {names:?}");
+        }
+        let hidden_label = Lang::En
+            .get(screensense_core::strings::Key::SummaryHidden)
+            .to_string();
+        if !names.contains(&hidden_label) {
+            bail!("the summary does not group hidden time: {names:?}");
+        }
+        // Deleting them afterwards keeps the store as the later checks expect.
+        for span in service.store.spans_ended_between(0.0, now + 60.0)? {
+            service.store.span_delete(span.id)?;
+        }
+    }
+
     // Agents: the real detection, preview, install, restore and connection test,
     // against a temporary home directory (never the user's own settings).
     {
@@ -730,12 +779,45 @@ enabled=false
         }
     }
 
+    // The theme choice: the window's own colours change, and the choice is stored.
+    {
+        ui.set_theme_choice(2);
+        crate::Theme::get(ui).set_scheme(crate::scheme_for(Some("dark")));
+        if !crate::Theme::get(ui).get_dark() {
+            bail!("the dark theme choice did not make the window dark");
+        }
+        let _ = perform(
+            service,
+            &mut CtlExtra::default(),
+            Action::ThemeSaved(2),
+            940,
+        );
+        let stored = service.store.meta_get(crate::THEME_KEY)?;
+        if stored.as_deref() != Some("dark") {
+            bail!("the theme choice was not stored: {stored:?}");
+        }
+        screenshot(ui, &output.join("24-overview-dark-en.png"))?;
+        ui.set_theme_choice(0);
+        crate::Theme::get(ui).set_scheme(-1);
+        if crate::scheme_for(None) != -1 || crate::choice_for(Some("light")) != 1 {
+            bail!("the theme mapping is wrong");
+        }
+        let _ = perform(
+            service,
+            &mut CtlExtra::default(),
+            Action::ThemeSaved(0),
+            941,
+        );
+        screenshot(ui, &output.join("25-overview-light-en.png"))?;
+    }
+
     // The new pages render, in both languages.
     for (page, zh, en) in [
-        (1, "14-history-zh.png", "15-history-en.png"),
-        (3, "16-privacy-zh.png", "17-privacy-en.png"),
-        (4, "18-agents-zh.png", "19-agents-en.png"),
-        (5, "20-settings-zh.png", "21-settings-en.png"),
+        (1, "14-summary-zh.png", "15-summary-en.png"),
+        (2, "16-history-zh.png", "17-history-en.png"),
+        (4, "18-privacy-zh.png", "19-privacy-en.png"),
+        (5, "20-agents-zh.png", "21-agents-en.png"),
+        (6, "22-settings-zh.png", "23-settings-en.png"),
     ] {
         ui.set_english(false);
         apply_texts(ui, Lang::Zh);

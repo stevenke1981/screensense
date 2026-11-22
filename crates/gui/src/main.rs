@@ -23,7 +23,7 @@ use controller::{
 use history::{Format, Range};
 use screensense_core::{edit::Edit, i18n::Lang, integrations::Agent, store::Store};
 use service::{Service, Snapshot};
-use slint::ComponentHandle;
+use slint::{ComponentHandle, Global};
 use std::{
     sync::{
         atomic::{AtomicU64, Ordering},
@@ -60,6 +60,8 @@ enum Action {
     WizardFinish,
     WizardCycleApp(i32),
     WizardAgentToggle(i32),
+    /// Reload the summary for the chosen period (0 today, 1 yesterday, 2 week).
+    Summary(i32),
     SelectRow(i32),
     DeleteRow(i32),
     DeleteProgram,
@@ -115,6 +117,7 @@ struct ExtraReply {
     preview: Option<appdata::RulePreview>,
     retention: Option<appdata::Retention>,
     update: Option<appdata::UpdateCheck>,
+    summary: Option<appdata::Summary>,
 }
 
 fn apply_snapshot(ui: &AppWindow, s: &Snapshot, reload: bool) {
@@ -242,6 +245,9 @@ fn apply_extra(ui: &AppWindow, extra: ExtraReply, lang: Lang) {
     }
     if let Some(values) = &extra.retention {
         apply_retention(ui, values);
+    }
+    if let Some(summary) = &extra.summary {
+        crate::controller::apply_summary(ui, summary, lang);
     }
     if let Some(update) = &extra.update {
         use screensense_core::strings::Key;
@@ -524,6 +530,14 @@ fn perform(service: &mut Service, extra: &mut Extra, action: Action, id: u64) ->
                 None => Err(anyhow::anyhow!("unknown tool")),
             }
         }
+        Action::Summary(range) => {
+            let now = screensense_core::now();
+            let (from, to) = summary_window(range, now);
+            appdata::summary(&service.store, from, to).map(|summary| {
+                out.summary = Some(summary);
+                ""
+            })
+        }
         Action::SelectRow(row) => {
             extra.selected_row = row;
             Ok("")
@@ -721,6 +735,16 @@ fn perform(service: &mut Service, extra: &mut Extra, action: Action, id: u64) ->
     }
 }
 
+/// The `(from, to)` a summary period covers: today, yesterday, or the last week.
+fn summary_window(range: i32, now: f64) -> (f64, f64) {
+    let today = appdata::today_start();
+    match range {
+        1 => (today - 86_400.0, today),
+        2 => (today - 7.0 * 86_400.0, now),
+        _ => (today, now),
+    }
+}
+
 /// One page of history, judged by the configuration's current privacy rules.
 fn history_page(service: &Service, query: &history::Query) -> anyhow::Result<history::Page> {
     let (privacy, _, usable) = history::current_privacy(&service.config_path);
@@ -863,13 +887,43 @@ fn save_retention(service: &mut Service, values: &appdata::Retention) -> anyhow:
 
 /// Remember the chosen theme (0 system, 1 light, 2 dark).
 fn set_theme(store: &Store, choice: i32) -> anyhow::Result<()> {
-    let value = match choice {
+    store.meta_set(THEME_KEY, theme_name(choice))?;
+    Ok(())
+}
+
+/// The stored spelling of a theme choice.
+fn theme_name(choice: i32) -> &'static str {
+    match choice {
         1 => "light",
         2 => "dark",
         _ => "system",
-    };
-    store.meta_set(THEME_KEY, value)?;
-    Ok(())
+    }
+}
+
+/// The stored theme name, read once at start-up from the store. A missing or
+/// unreadable store means "follow the system", which is the safe default.
+fn stored_theme() -> Option<String> {
+    let (data, _) = service::standard_paths();
+    let store = Store::open(&data).ok()?;
+    store.meta_get(THEME_KEY).ok().flatten()
+}
+
+/// The `Theme.scheme` value for a stored theme name: `-1` follows the system.
+pub fn scheme_for(stored: Option<&str>) -> i32 {
+    match stored {
+        Some("light") => 0,
+        Some("dark") => 1,
+        _ => -1,
+    }
+}
+
+/// The choice index (0 system, 1 light, 2 dark) a stored theme name means.
+pub fn choice_for(stored: Option<&str>) -> i32 {
+    match stored {
+        Some("light") => 1,
+        Some("dark") => 2,
+        _ => 0,
+    }
 }
 
 /// The sign-in switch. It is the CLI's `autostart`, so there is one implementation
@@ -950,6 +1004,11 @@ fn run() -> anyhow::Result<()> {
     let ui_lang = lang;
     apply_labels(&ui, lang);
     apply_texts(&ui, lang);
+    // The stored theme choice decides light or dark; the default follows the
+    // system colour scheme.
+    let stored_theme = stored_theme();
+    Theme::get(&ui).set_scheme(scheme_for(stored_theme.as_deref()));
+    ui.set_theme_choice(choice_for(stored_theme.as_deref()));
     let worker = std::thread::spawn(move || {
         let (data, config) = service::standard_paths();
         let mut service = match Service::open(data, config) {
@@ -1076,6 +1135,7 @@ fn run() -> anyhow::Result<()> {
     ));
 
     // ---- history ----
+    bind!(on_summary_changed, |range| Action::Summary(range));
     bind!(on_history_search_changed, |_text| Action::History(Box::new(
         query_from_ui(&ui, None)
     )), with ui);
@@ -1114,7 +1174,18 @@ fn run() -> anyhow::Result<()> {
     ), with ui);
 
     // ---- settings ----
-    bind!(on_theme_changed, |choice| Action::ThemeSaved(choice));
+    {
+        // The colour changes immediately; storing the choice is the worker's job.
+        let tx = tx.clone();
+        let epoch = epoch.clone();
+        let weak = ui.as_weak();
+        ui.on_theme_changed(move |choice| {
+            if let Some(ui) = weak.upgrade() {
+                Theme::get(&ui).set_scheme(scheme_for(Some(theme_name(choice))));
+                send_action(&tx, &epoch, &ui, Action::ThemeSaved(choice));
+            }
+        });
+    }
     bind!(on_startup_changed, |_gui, sensor| Action::StartupSaved(
         sensor
     ));

@@ -1,0 +1,93 @@
+// ---- Summary: the day at a glance ----------------------------------------------
+                        if root.page == 1 : VerticalLayout {
+                            spacing: 10px;
+                            Note {
+                                text: root.text(Str.summary-why);
+                            }
+                            HorizontalLayout {
+                                spacing: 6px;
+                                ComboBox {
+                                    horizontal-stretch: 1;
+                                    model: root.summary-ranges;
+                                    current-index <=> root.summary-range;
+                                    selected(value) => {
+                                        root.summary-changed(root.summary-index(value));
+                                    }
+                                    accessible-label: root.text(Str.time-range);
+                                }
+                                Action {
+                                    has-icon: true;
+                                    icon: @image-url("icons/refresh.svg");
+                                    text: root.text(Str.refresh);
+                                    enabled: !root.busy && root.idle;
+                                    clicked => { root.summary-changed(root.summary-range); }
+                                }
+                            }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                StatTile {
+                                    horizontal-stretch: 1;
+                                    icon: @image-url("icons/clock.svg");
+                                    label: root.text(Str.summary-total);
+                                    value: root.summary-total;
+                                }
+                                StatTile {
+                                    horizontal-stretch: 1;
+                                    icon: @image-url("icons/status.svg");
+                                    label: root.text(Str.summary-visits);
+                                    value: root.summary-visits;
+                                }
+                                StatTile {
+                                    horizontal-stretch: 1;
+                                    icon: @image-url("icons/alert.svg");
+                                    label: root.text(Str.summary-errors);
+                                    value: root.summary-errors;
+                                    tint: Theme.danger;
+                                }
+                            }
+                            if root.summary-busiest != "" : Note {
+                                text: root.text(Str.summary-busiest) + ": " + root.summary-busiest;
+                                color: Theme.ink;
+                            }
+                            Text {
+                                text: root.text(Str.summary-usage);
+                                color: Theme.ink;
+                                font-weight: 700;
+                            }
+                            if root.summary-apps.length == 0 : Note {
+                                text: root.text(Str.summary-no-usage);
+                            }
+                            for app[i] in root.summary-apps : VerticalLayout {
+                                spacing: 2px;
+                                HorizontalLayout {
+                                    spacing: 6px;
+                                    Text {
+                                        horizontal-stretch: 1;
+                                        text: app;
+                                        color: Theme.ink;
+                                        font-size: Theme.font-small;
+                                        overflow: elide;
+                                    }
+                                    Text {
+                                        text: root.summary-labels[i];
+                                        color: Theme.muted;
+                                        font-size: Theme.font-caption;
+                                    }
+                                }
+                                // A bar, not a chart: the width is the share of the
+                                // busiest program, so the list is readable at a glance
+                                // without inventing axes or fake data.
+                                Rectangle {
+                                    height: 6px;
+                                    border-radius: 3px;
+                                    background: Theme.surface-alt;
+                                    Rectangle {
+                                        width: parent.width * root.summary-bars[i] / 100;
+                                        height: parent.height;
+                                        border-radius: 3px;
+                                        background: app == root.text(Str.summary-hidden)
+                                            ? Theme.muted : Theme.accent;
+                                    }
+                                }
+                            }
+                        }

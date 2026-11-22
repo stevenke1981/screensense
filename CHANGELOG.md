@@ -53,9 +53,17 @@ connection and settings, all with the privacy rules of 0.2.0 unchanged.
   (`EnumWindows` on Windows, `_NET_CLIENT_LIST` on X11), names only.
 - `store::frames_page_filtered`, `frames_count`, `frames_apps`, `forget_app`,
   `errors_count_for_app`.
+- **Summary page**: total time in front, windows visited, errors seen, the busiest
+  hour and time per program as a labelled bar list, for today, yesterday or the
+  last seven days. Hidden windows are counted together and never named.
+- **Theme**: light, dark or follow the system, stored as `gui.theme`.
+- **Portable copy**: a `portable` (or `portable.txt`) marker next to the
+  executable keeps the database, images, logs and configuration in that directory
+  instead of the user's profile.
 - `edit` (comment-preserving configuration edits: apps, title patterns, text
   rules, schedules, retention, language, images) and `strings` (the interface
-  string table) in `screensense-core`.
+  string table) in `screensense-core`; `store::usage_by_app` and
+  `spans_ended_between` for the summary.
 
 ### Changed
 

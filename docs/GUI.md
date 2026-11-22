@@ -50,17 +50,22 @@ answers through the same validated, atomic, confirmed save as the Privacy page.
 shown with that restriction, because rules are additive. The guide can be run
 again from Settings.
 
-## The eight pages
+## The nine pages
 
 | | |
 |---|---|
 | ![Overview, Traditional Chinese](images/overview-zh.png) | ![Overview, English](images/overview-en.png) |
 | ![History](images/history-en.png) | ![Privacy rules](images/privacy-zh.png) |
 | ![Agents](images/agents-en.png) | ![Settings](images/settings-en.png) |
+| ![Summary](images/summary-en.png) | ![Dark theme](images/overview-dark-en.png) |
 
 These are the PNGs the verification run renders (`screensense-gui --verify-ui`),
 so they are the real window rather than drawings of it.
 
+0. **Summary** answers "what did I spend the day on": total time in front,
+   windows visited, errors seen, the busiest hour, and time per program for today,
+   yesterday or the last seven days. Hidden windows are counted together and never
+   named.
 1. **Overview** shows whether privacy settings are usable, daemon/stop/pause state, capture and analysis configuration, backend capability, and real history counts. It has explicit Pause and Clear pause controls. It never displays captured text or image content. Invalid config/privacy rules block capture and analysis and hide counts. If stored history has a different privacy-rule hash, the snapshot reports `policy_pending`, hides history counts and cached heartbeat notes, but still reports daemon state accurately. Refresh does not purge this data.
 2. **History** shows what was on screen: a search box (over already-redacted text
    only), a program filter, a time range and a virtualised list with "load more".

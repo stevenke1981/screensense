@@ -122,6 +122,11 @@ pub fn apply_labels(ui: &AppWindow, lang: Lang) {
         lang.get(Key::ThemeLight).to_string(),
         lang.get(Key::ThemeDark).to_string(),
     ]));
+    ui.set_summary_ranges(strings(&[
+        lang.get(Key::SummaryToday).to_string(),
+        lang.get(Key::SummaryYesterday).to_string(),
+        lang.get(Key::SummaryWeek).to_string(),
+    ]));
     ui.set_rule_kind_labels(strings(&[
         lang.get(Key::RuleKindWindow).to_string(),
         lang.get(Key::RuleKindHidden).to_string(),
@@ -397,6 +402,72 @@ pub fn apply_retention(ui: &AppWindow, values: &appdata::Retention) {
     ui.set_retention_max_mb(values.max_images_mb.round() as i32);
 }
 
+/// Push a summary into the window: the totals, the per-program list and the bar
+/// widths (each as a percentage of the busiest program).
+pub fn apply_summary(ui: &AppWindow, summary: &appdata::Summary, lang: Lang) {
+    ui.set_summary_total(minutes(summary.total_seconds).as_str().into());
+    ui.set_summary_visits(summary.visits.to_string().into());
+    ui.set_summary_errors(summary.errors.to_string().into());
+    ui.set_summary_busiest(
+        summary
+            .busiest
+            .map(|hour| format!("{hour:02}:00"))
+            .unwrap_or_default()
+            .into(),
+    );
+    let busiest = summary
+        .usage
+        .iter()
+        .map(|(_, seconds)| *seconds)
+        .fold(0.0f64, f64::max);
+    let names: Vec<String> = summary
+        .usage
+        .iter()
+        .map(|(app, _)| {
+            if app == screensense_core::store::HIDDEN_USAGE {
+                lang.get(Key::SummaryHidden).to_string()
+            } else {
+                app.clone()
+            }
+        })
+        .collect();
+    let labels: Vec<String> = summary
+        .usage
+        .iter()
+        .map(|(_, seconds)| minutes(*seconds))
+        .collect();
+    let bars: Vec<f32> = summary
+        .usage
+        .iter()
+        .map(|(_, seconds)| {
+            if busiest > 0.0 {
+                (*seconds / busiest * 100.0) as f32
+            } else {
+                0.0
+            }
+        })
+        .collect();
+    ui.set_summary_apps(strings(&names));
+    ui.set_summary_labels(strings(&labels));
+    ui.set_summary_bars(slint::ModelRc::from(bars.as_slice()));
+}
+
+/// `12 min`, `1 h 05 min`, `45 s`.
+pub fn minutes(seconds: f64) -> String {
+    if !seconds.is_finite() || seconds <= 0.0 {
+        return "0 min".into();
+    }
+    if seconds < 60.0 {
+        return format!("{} s", seconds.round() as u64);
+    }
+    let total = (seconds / 60.0).round() as u64;
+    if total < 60 {
+        format!("{total} min")
+    } else {
+        format!("{} h {:02} min", total / 60, total % 60)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -407,6 +478,19 @@ mod tests {
         // generated `Str` global gives them the same positions.
         assert!(TABLE.len() > 200, "only {} strings", TABLE.len());
         assert!(TABLE.iter().all(|e| !e.text(Lang::En).is_empty()));
+    }
+
+    #[test]
+    fn minutes_reads_naturally_at_every_scale() {
+        assert_eq!(minutes(0.0), "0 min");
+        assert_eq!(minutes(-5.0), "0 min");
+        assert_eq!(minutes(f64::NAN), "0 min");
+        assert_eq!(minutes(30.0), "30 s");
+        assert_eq!(minutes(90.0), "2 min");
+        assert_eq!(minutes(60.0), "1 min");
+        assert_eq!(minutes(3600.0), "1 h 00 min");
+        assert_eq!(minutes(3900.0), "1 h 05 min");
+        assert_eq!(minutes(7200.0), "2 h 00 min");
     }
 
     #[test]

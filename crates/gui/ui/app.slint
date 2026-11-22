@@ -15,8 +15,11 @@ import { Str } from "strings.slint";
 
 export { Palette }
 
-global Theme {
-    out property <bool> dark: Palette.color-scheme == ColorScheme.dark;
+export global Theme {
+    // `-1` follows the system colour scheme, `0` is light, `1` is dark. The
+    // window sets this from the stored preference on start-up.
+    in-out property <int> scheme: -1;
+    out property <bool> dark: scheme == 1 || (scheme == -1 && Palette.color-scheme == ColorScheme.dark);
 
     out property <color> bg: dark ? #0f1117 : #f4f5f9;
     out property <color> surface: dark ? #181b24 : #ffffff;
@@ -455,6 +458,11 @@ export component AppWindow inherits Window {
             : value == root.range-labels[2] ? 2
             : 3;
     }
+    public pure function summary-index(value: string) -> int {
+        return value == root.summary-ranges[0] ? 0
+            : value == root.summary-ranges[1] ? 1
+            : 2;
+    }
     public pure function theme-index(value: string) -> int {
         return value == root.theme-labels[0] ? 0
             : value == root.theme-labels[1] ? 1
@@ -510,6 +518,15 @@ export component AppWindow inherits Window {
     in property <[string]> range-labels;
     in property <[string]> theme-labels;
     in property <[string]> rule-kind-labels;
+    in property <[string]> summary-ranges;
+    in property <[string]> summary-apps;
+    in property <[string]> summary-labels;
+    in property <[float]> summary-bars;
+    in property <string> summary-total;
+    in property <string> summary-visits;
+    in property <string> summary-errors;
+    in property <string> summary-busiest;
+    in-out property <int> summary-range: 0;
     in-out property <int> history-app-index: 0;
     in-out property <int> history-range: 1;
     in property <bool> history-complete: true;
@@ -557,6 +574,7 @@ export component AppWindow inherits Window {
     callback wizard-check-ocr();
     callback wizard-agent-toggle(int);
     callback wizard-finish();
+    callback summary-changed(int);
     callback history-search-changed(string);
     callback history-filter-app(string);
     callback history-filter-range(int);
@@ -817,6 +835,7 @@ export component AppWindow inherits Window {
                     spacing: 2px;
                     for item[i] in [
                         { icon: @image-url("icons/status.svg"), label: root.text(Str.tab-overview) },
+                        { icon: @image-url("icons/doctor.svg"), label: root.text(Str.tab-summary) },
                         { icon: @image-url("icons/clock.svg"), label: root.text(Str.tab-history) },
                         { icon: @image-url("icons/monitor.svg"), label: root.text(Str.tab-capture) },
                         { icon: @image-url("icons/shield.svg"), label: root.text(Str.tab-privacy) },
@@ -889,48 +908,102 @@ export component AppWindow inherits Window {
                             }
                         }
 
-                        if root.page == 2 : VerticalLayout {
+                        // ---- Summary: the day at a glance ---------------------------------
+                        if root.page == 1 : VerticalLayout {
                             spacing: 10px;
-                            Group {
-                                Row {
-                                    label: root.text(Str.capture-backend);
-                                    value: root.backend;
+                            Note {
+                                text: root.text(Str.summary-why);
+                            }
+                            HorizontalLayout {
+                                spacing: 6px;
+                                ComboBox {
+                                    horizontal-stretch: 1;
+                                    model: root.summary-ranges;
+                                    current-index <=> root.summary-range;
+                                    selected(value) => {
+                                        root.summary-changed(root.summary-index(value));
+                                    }
+                                    accessible-label: root.text(Str.time-range);
                                 }
-                                Row {
-                                    label: root.text(Str.window-capture);
-                                    value: root.can-capture ? (root.text(Str.supported)) : (root.text(Str.unavailable));
-                                }
-                                Row {
-                                    label: root.text(Str.ocr-engine);
-                                    value: root.ocr != "" ? root.ocr : (root.text(Str.no-sensor-report));
-                                }
-                                Row {
-                                    label: root.text(Str.stored-images);
-                                    value: root.images-enabled ? (root.text(Str.configured)) : (root.text(Str.disabled));
-                                }
-                                Row {
-                                    last: true;
-                                    label: root.text(Str.analysis-model);
-                                    value: root.model != "" ? root.model : (root.text(Str.not-configured));
+                                Action {
+                                    has-icon: true;
+                                    icon: @image-url("icons/refresh.svg");
+                                    text: root.text(Str.refresh);
+                                    enabled: !root.busy && root.idle;
+                                    clicked => { root.summary-changed(root.summary-range); }
                                 }
                             }
-                            Note {
-                                text: root.text(Str.capture-platform-note);
+                            HorizontalLayout {
+                                spacing: 8px;
+                                StatTile {
+                                    horizontal-stretch: 1;
+                                    icon: @image-url("icons/clock.svg");
+                                    label: root.text(Str.summary-total);
+                                    value: root.summary-total;
+                                }
+                                StatTile {
+                                    horizontal-stretch: 1;
+                                    icon: @image-url("icons/status.svg");
+                                    label: root.text(Str.summary-visits);
+                                    value: root.summary-visits;
+                                }
+                                StatTile {
+                                    horizontal-stretch: 1;
+                                    icon: @image-url("icons/alert.svg");
+                                    label: root.text(Str.summary-errors);
+                                    value: root.summary-errors;
+                                    tint: Theme.danger;
+                                }
+                            }
+                            if root.summary-busiest != "" : Note {
+                                text: root.text(Str.summary-busiest) + ": " + root.summary-busiest;
+                                color: Theme.ink;
                             }
                             Text {
-                                text: root.text(Str.problems);
+                                text: root.text(Str.summary-usage);
                                 color: Theme.ink;
                                 font-weight: 700;
                             }
-                            Note {
-                                text: root.notes == "" ? (root.text(Str.no-problems-yet)) : root.notes;
-                                color: Theme.ink;
+                            if root.summary-apps.length == 0 : Note {
+                                text: root.text(Str.summary-no-usage);
+                            }
+                            for app[i] in root.summary-apps : VerticalLayout {
+                                spacing: 2px;
+                                HorizontalLayout {
+                                    spacing: 6px;
+                                    Text {
+                                        horizontal-stretch: 1;
+                                        text: app;
+                                        color: Theme.ink;
+                                        font-size: Theme.font-small;
+                                        overflow: elide;
+                                    }
+                                    Text {
+                                        text: root.summary-labels[i];
+                                        color: Theme.muted;
+                                        font-size: Theme.font-caption;
+                                    }
+                                }
+                                // A bar, not a chart: the width is the share of the
+                                // busiest program, so the list is readable at a glance
+                                // without inventing axes or fake data.
+                                Rectangle {
+                                    height: 6px;
+                                    border-radius: 3px;
+                                    background: Theme.surface-alt;
+                                    Rectangle {
+                                        width: parent.width * root.summary-bars[i] / 100;
+                                        height: parent.height;
+                                        border-radius: 3px;
+                                        background: app == root.text(Str.summary-hidden)
+                                            ? Theme.muted : Theme.accent;
+                                    }
+                                }
                             }
                         }
 
-
                         // ---- History: what was on screen ---------------------------------
-                        if root.page == 1 : VerticalLayout {
+                        if root.page == 2 : VerticalLayout {
                             spacing: 10px;
                             Note {
                                 text: root.text(Str.history-why);
@@ -1091,7 +1164,49 @@ export component AppWindow inherits Window {
                                 }
                             }
                         }
+
+                        // ---- Capture -----------------------------------------------------
                         if root.page == 3 : VerticalLayout {
+                            spacing: 10px;
+                            Group {
+                                Row {
+                                    label: root.text(Str.capture-backend);
+                                    value: root.backend;
+                                }
+                                Row {
+                                    label: root.text(Str.window-capture);
+                                    value: root.can-capture ? (root.text(Str.supported)) : (root.text(Str.unavailable));
+                                }
+                                Row {
+                                    label: root.text(Str.ocr-engine);
+                                    value: root.ocr != "" ? root.ocr : (root.text(Str.no-sensor-report));
+                                }
+                                Row {
+                                    label: root.text(Str.stored-images);
+                                    value: root.images-enabled ? (root.text(Str.configured)) : (root.text(Str.disabled));
+                                }
+                                Row {
+                                    last: true;
+                                    label: root.text(Str.analysis-model);
+                                    value: root.model != "" ? root.model : (root.text(Str.not-configured));
+                                }
+                            }
+                            Note {
+                                text: root.text(Str.capture-platform-note);
+                            }
+                            Text {
+                                text: root.text(Str.problems);
+                                color: Theme.ink;
+                                font-weight: 700;
+                            }
+                            Note {
+                                text: root.notes == "" ? (root.text(Str.no-problems-yet)) : root.notes;
+                                color: Theme.ink;
+                            }
+                        }
+
+
+                        if root.page == 4 : VerticalLayout {
                             spacing: 10px;
                             Note {
                                 text: root.text(Str.privacy-rules-why);
@@ -1333,7 +1448,7 @@ export component AppWindow inherits Window {
                                 }
                             }
                         }
-                        if root.page == 4 : VerticalLayout {
+                        if root.page == 5 : VerticalLayout {
                             spacing: 10px;
                             Note {
                                 text: root.text(Str.agents-why);
@@ -1424,7 +1539,7 @@ export component AppWindow inherits Window {
                         }
 
                         // ---- Settings ----------------------------------------------------------
-                        if root.page == 5 : VerticalLayout {
+                        if root.page == 6 : VerticalLayout {
                             spacing: 10px;
                             Note {
                                 text: root.text(Str.startup-note);
@@ -1576,7 +1691,7 @@ export component AppWindow inherits Window {
                         }
 
                         // ---- Diagnostics -------------------------------------------------
-                        if root.page == 6 : VerticalLayout {
+                        if root.page == 7 : VerticalLayout {
                             spacing: 10px;
                             Note {
                                 text: root.text(Str.diagnostics-why);
@@ -1614,7 +1729,7 @@ export component AppWindow inherits Window {
                             }
                         }
 
-                        if root.page == 7 : VerticalLayout {
+                        if root.page == 8 : VerticalLayout {
                             spacing: 10px;
                             Group {
                                 Row {

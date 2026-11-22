@@ -688,6 +688,118 @@ pub fn version_is_newer(latest: &str, current: &str) -> bool {
 // Data page
 // ---------------------------------------------------------------------------
 
+// ---------------------------------------------------------------------------
+// Summary
+// ---------------------------------------------------------------------------
+
+/// One day's or week's summary: how long each program was in front, and what
+/// broke.
+#[derive(Clone, Debug, Default)]
+pub struct Summary {
+    /// `(app or HIDDEN_USAGE, seconds)`, busiest first.
+    pub usage: Vec<(String, f64)>,
+    pub total_seconds: f64,
+    /// Distinct error keys seen in the period.
+    pub errors: u64,
+    /// `HH:00` of the busiest hour, when there is enough data to say.
+    pub busiest: Option<u32>,
+    /// The number of windows visited.
+    pub visits: u64,
+}
+
+/// Build the summary for `[from, to]`. Reads spans and error keys only; no screen
+/// text and no titles.
+pub fn summary(store: &Store, from: f64, to: f64) -> Result<Summary> {
+    let usage = store.usage_by_app(from, to)?;
+    let total_seconds: f64 = usage.iter().map(|(_, s)| *s).sum();
+    let spans = store.spans_ended_between(from, to)?;
+    let errors = store.errors_since(from, 500)?.len() as u64;
+    // The busiest hour is the one a window was in front for the longest; it only
+    // says when the user was working, never what. Each hour of the day gets the
+    // overlapping part of every visit, computed per hour boundary rather than by
+    // walking minutes.
+    let mut hours = [0.0f64; 24];
+    for span in &spans {
+        let from = span.start.max(from.max(0.0));
+        let to = span.end.min(to);
+        if to <= from {
+            continue;
+        }
+        let mut cursor = from;
+        // At most a day and a bit of boundaries; a longer span is clamped to one
+        // day so this cannot spin on bad data.
+        for _ in 0..=24 {
+            if cursor >= to {
+                break;
+            }
+            let Some(hour) = hour_of_day(cursor) else {
+                break;
+            };
+            let Some(next) = crate::appdata::next_hour_start(cursor) else {
+                break;
+            };
+            let slice_end = to.min(next);
+            if let Some(slot) = hours.get_mut(hour as usize) {
+                *slot += (slice_end - cursor).max(0.0);
+            }
+            cursor = slice_end.max(cursor + 1.0);
+        }
+    }
+    let busiest = hours
+        .iter()
+        .enumerate()
+        .filter(|(_, v)| **v > 60.0)
+        .max_by(|a, b| a.1.total_cmp(b.1))
+        .map(|(hour, _)| hour as u32);
+    Ok(Summary {
+        usage,
+        total_seconds,
+        errors,
+        busiest,
+        visits: spans.len() as u64,
+    })
+}
+
+/// The range of unix seconds that is a real calendar time. `chrono` accepts the
+/// whole `i64` range, so a nonsense value from a corrupt row is rejected here.
+const SENSIBLE_SECONDS: std::ops::RangeInclusive<i64> = -62_135_596_800..=253_402_300_799;
+
+/// Local hour (0–23) of a unix timestamp, or `None` when it is not a real time.
+fn hour_of_day(ts: f64) -> Option<u32> {
+    use chrono::{Local, TimeZone, Timelike};
+    let secs = checked_seconds(ts)?;
+    Local.timestamp_opt(secs, 0).single().map(|dt| dt.hour())
+}
+
+/// `ts` as whole seconds, when it is a real calendar time.
+fn checked_seconds(ts: f64) -> Option<i64> {
+    if !ts.is_finite() {
+        return None;
+    }
+    let secs = ts as i64;
+    SENSIBLE_SECONDS.contains(&secs).then_some(secs)
+}
+
+/// The unix timestamp of the next whole hour after `ts`.
+fn next_hour_start(ts: f64) -> Option<f64> {
+    use chrono::{Local, TimeZone, Timelike};
+    let secs = checked_seconds(ts)?;
+    let dt = Local.timestamp_opt(secs, 0).single()?;
+    let elapsed = f64::from(dt.minute()) * 60.0 + f64::from(dt.second());
+    Some(ts - elapsed + 3600.0)
+}
+
+/// Local midnight at the start of today, as a unix timestamp.
+pub fn today_start() -> f64 {
+    use chrono::{Local, TimeZone};
+    let now = Local::now();
+    Local
+        .from_local_datetime(&now.date_naive().and_hms_opt(0, 0, 0).unwrap_or_default())
+        .single()
+        .map(|dt| dt.timestamp() as f64)
+        .unwrap_or_else(|| screensense_core::now() - 86_400.0)
+}
+
 /// Where exported history is written: the user's downloads folder when it
 /// exists, else the data directory. Never a directory the user did not choose.
 pub fn export_dir() -> PathBuf {
@@ -703,6 +815,105 @@ pub fn export_dir() -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use screensense_core::{store::HIDDEN_USAGE, types::Tier};
+
+    fn store_with_spans(spans: &[(f64, f64, &str, Tier)]) -> Store {
+        let store = Store::open_in_memory().unwrap();
+        for (start, end, app, tier) in spans {
+            let id = store.span_open(*start, app, "t", *tier).unwrap();
+            store.span_set_end(id, *end).unwrap();
+        }
+        store
+    }
+
+    #[test]
+    fn a_summary_totals_the_use_of_one_program() {
+        let now = screensense_core::now();
+        let store = store_with_spans(&[
+            (now - 600.0, now - 300.0, "code.exe", Tier::Full),
+            (now - 300.0, now - 100.0, "chrome.exe", Tier::Full),
+            (now - 100.0, now - 50.0, "code.exe", Tier::Full),
+        ]);
+        let summary = summary(&store, now - 3600.0, now).unwrap();
+        let code = summary
+            .usage
+            .iter()
+            .find(|(app, _)| app == "code.exe")
+            .map(|(_, s)| *s)
+            .unwrap_or_else(|| panic!("{:?}", summary.usage));
+        assert!((code - 350.0).abs() < 1.0, "{code}");
+        assert!((summary.total_seconds - 550.0).abs() < 1.0);
+        assert_eq!(summary.visits, 3);
+        // Busiest first.
+        assert_eq!(summary.usage[0].0, "code.exe");
+    }
+
+    #[test]
+    fn a_summary_never_names_a_hidden_window() {
+        let now = screensense_core::now();
+        let store = store_with_spans(&[
+            (now - 400.0, now - 200.0, "bank.exe", Tier::Hidden),
+            (now - 200.0, now - 100.0, "code.exe", Tier::Full),
+        ]);
+        let summary = summary(&store, now - 3600.0, now).unwrap();
+        assert!(
+            !summary.usage.iter().any(|(app, _)| app == "bank.exe"),
+            "{:?}",
+            summary.usage
+        );
+        assert!(
+            summary.usage.iter().any(|(app, _)| app == HIDDEN_USAGE),
+            "{:?}",
+            summary.usage
+        );
+    }
+
+    #[test]
+    fn an_empty_summary_is_all_zeroes() {
+        let store = Store::open_in_memory().unwrap();
+        let now = screensense_core::now();
+        let summary = summary(&store, now - 3600.0, now).unwrap();
+        assert!(summary.usage.is_empty());
+        assert_eq!(summary.total_seconds, 0.0);
+        assert_eq!(summary.visits, 0);
+        assert!(summary.busiest.is_none());
+    }
+
+    #[test]
+    fn the_busiest_hour_is_the_one_with_the_most_time() {
+        use chrono::{Local, Timelike};
+        // Build a visit entirely inside one local hour, so the expectation does
+        // not depend on when the test runs.
+        let now = Local::now();
+        let hour_start = now
+            .with_minute(0)
+            .and_then(|t| t.with_second(0))
+            .and_then(|t| t.with_nanosecond(0))
+            .expect("a whole hour");
+        let start = hour_start.timestamp() as f64 + 60.0;
+        let store = store_with_spans(&[(start, start + 600.0, "code.exe", Tier::Full)]);
+        let summary = summary(&store, start - 60.0, start + 1200.0).unwrap();
+        assert_eq!(summary.busiest, Some(hour_start.hour()));
+    }
+
+    #[test]
+    fn today_starts_at_midnight_in_local_time() {
+        use chrono::{Local, TimeZone, Timelike};
+        let start = today_start();
+        let Some(dt) = Local.timestamp_opt(start as i64, 0).single() else {
+            panic!("today_start is not a real local time");
+        };
+        assert_eq!(dt.hour(), 0);
+        assert_eq!(dt.minute(), 0);
+        assert!(start <= screensense_core::now());
+    }
+
+    #[test]
+    fn an_absurd_time_does_not_panic_the_hour_helpers() {
+        assert_eq!(hour_of_day(f64::NAN), None);
+        assert_eq!(hour_of_day(-1e18), None);
+        assert_eq!(next_hour_start(f64::INFINITY), None);
+    }
 
     #[test]
     fn a_newer_version_is_detected_and_a_same_version_is_not() {
