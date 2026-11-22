@@ -20,6 +20,7 @@ pub mod privacy;
 pub mod purge;
 pub mod shell;
 pub mod store;
+pub mod strings;
 pub mod types;
 
 pub use error::{Error, Result};
