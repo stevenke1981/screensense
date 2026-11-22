@@ -140,6 +140,11 @@ jobs:
       - name: Tests
         run: cargo test --workspace --locked -j1 -- --test-threads=1
 
+      # `detached_stdio` has its own entry point (harness = false), so it runs as a
+      # program. It fails when a detached child inherits the caller's stdout pipe.
+      - name: Detached process does not hold the caller's pipes
+        run: cargo test --locked -j1 -p screensense-platform --test detached_stdio
+
       - name: Build GUI
         run: cargo build --locked -j1 -p screensense-gui
 

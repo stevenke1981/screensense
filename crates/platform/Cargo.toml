@@ -45,3 +45,9 @@ windows = { version = "0.61", features = [
 
 [lints]
 workspace = true
+
+# Needs its own entry point: the helper mode spawns a detached child before any
+# test harness exists. See the file for why.
+[[test]]
+name = "detached_stdio"
+harness = false

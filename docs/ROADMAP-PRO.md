@@ -85,6 +85,47 @@ Windows 11 x64, 1920x1080 at 144 DPI (scale 1.5), Rust 1.99.
 2. **`cargo clippy` failed on clippy 1.99** for a `const` thread-local initialiser
    that the lint called "not const". Documented as a workspace-level allowance.
 
+### The inheritance defect, and how it is now impossible
+
+`daemon start` hung whenever its output was read through a pipe. The mechanism,
+in full:
+
+1. `spawn_detached` used `std::process::Command` with `.stdout(...)`.
+2. On Windows, redirecting a standard stream makes Rust's `Command` call
+   `CreateProcessW` with `bInheritHandles = TRUE`, and handle inheritance is
+   *all-or-nothing*: the child receives every inheritable handle the parent has.
+3. A shell, a PowerShell script or an agent that reads `daemon start`'s output
+   holds a pipe. That pipe handle was inheritable, so the daemon inherited it and
+   kept it open for its whole life.
+4. The reader waits for end-of-file, which only arrives when the last handle to
+   the pipe closes — that is, when the daemon exits. `daemon start | cat` and
+   `Start-Process -RedirectStandardOutput -Wait` therefore hung.
+
+The fix creates the daemon with `CreateProcessW` and an explicit
+`PROC_THREAD_ATTRIBUTE_HANDLE_LIST` naming exactly its three standard handles,
+each an inheritable duplicate of a file opened for the purpose (the log file, or
+`NUL`). Nothing else the caller holds open crosses into the daemon.
+
+`crates/platform/tests/detached_stdio.rs` is the regression test. It has its own
+entry point (`harness = false`) so the helper mode can spawn a detached child
+before any test harness exists; the parent then asserts its stdout reaches
+end-of-file within three seconds. With the old `Command`-based implementation the
+test fails with "the detached child inherited the pipe and is holding it open";
+with the fix it reports end-of-file after about 14 ms. The Windows CI job runs it
+as its own step, because a `harness = false` binary reports pass/fail through its
+exit status rather than as a test result.
+
+Two related checks were made at the same time:
+
+* `daemon stop` is bounded. It gives up after 6 s and returns at once when the
+  lock is already free, including when a dead daemon left a lock file behind
+  (`stop_without_a_daemon_returns_false_and_clears_the_flag`).
+* The verification scripts had no timeout of their own, so a hang in a child
+  looked the same as a hang in the product. `scripts/verify-daemon.ps1` now runs
+  every child with a deadline, drains its pipes on a background task so a full
+  pipe cannot block it, bounds the whole run (`-TimeoutSec`, default 120), and
+  stops the sensor and closes the fixture window in a `finally` block.
+
 ### Professional gaps found
 
 These are the items the rest of this roadmap works through.

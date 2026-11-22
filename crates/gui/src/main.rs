@@ -7,10 +7,12 @@
 
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
-#[allow(dead_code)] // the history UI lands in the next commit
+#[allow(dead_code)] // the window that uses these lands in the next commit
 mod history;
 mod service;
 mod verification;
+#[allow(dead_code)] // the wizard dialog that uses these lands in the next commit
+mod wizard;
 
 use service::{Service, Snapshot};
 use slint::ComponentHandle;

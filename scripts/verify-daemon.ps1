@@ -19,7 +19,8 @@
 # Without the switch the script reports that the machine is idle instead of failing.
 param(
     [string]$Exe = ".\target\debug\screensense.exe",
-    [switch]$Jiggle
+    [switch]$Jiggle,
+    [int]$TimeoutSec = 120
 )
 
 $ErrorActionPreference = "Stop"
@@ -84,11 +85,43 @@ function Write-Log {
     Write-Host $Line
 }
 
+$script:deadline = (Get-Date).AddSeconds($TimeoutSec)
+
+function Assert-Time {
+    if ((Get-Date) -gt $script:deadline) {
+        throw "the run exceeded its ${TimeoutSec}s budget"
+    }
+}
+
 function Invoke-ScreenSense {
-    param([string[]]$Arguments)
-    # Inside Out-Null: nothing of a child's output may reach our own streams.
-    $text = (& $exePath @Arguments 2>&1 | Out-String)
-    return @{ Text = $text; Code = $LASTEXITCODE }
+    param([string[]]$Arguments, [int]$StepTimeoutSec = 30)
+    # A child that never exits must not hang the script: run it with a deadline,
+    # and capture its streams through .NET rather than through our own pipes, so
+    # nothing of a child's output can reach this script's stdout.
+    # `Start-Process -PassThru` does not reliably fill in `ExitCode` here, so the
+    # process object is built directly.
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = $exePath
+    $quoted = $Arguments | ForEach-Object { '"' + ($_ -replace '"', '\"') + '"' }
+    $psi.Arguments = $quoted -join ' '
+    $psi.UseShellExecute = $false
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $psi.CreateNoWindow = $true
+    $proc = New-Object System.Diagnostics.Process
+    $proc.StartInfo = $psi
+    [void]$proc.Start()
+    # Drain both pipes while waiting: a full pipe would block the child.
+    $outTask = $proc.StandardOutput.ReadToEndAsync()
+    $errTask = $proc.StandardError.ReadToEndAsync()
+    $finished = $proc.WaitForExit($StepTimeoutSec * 1000)
+    if (-not $finished) {
+        try { $proc.Kill() } catch { }
+        Write-Log "[!!] a screensense command did not finish within ${StepTimeoutSec}s: $($Arguments -join ' ')"
+        return @{ Text = ""; Code = 124 }
+    }
+    $text = $outTask.Result + $errTask.Result
+    return @{ Text = $text; Code = $proc.ExitCode }
 }
 
 $id = [guid]::NewGuid().ToString("N")
@@ -146,14 +179,16 @@ images_hours = 1.0
 
     # Longer than digest.min_span_s (8 s), so the visit is a timeline entry and not
     # a "brief switch".
-    $deadline = (Get-Date).AddSeconds(14)
-    while ((Get-Date) -lt $deadline) {
+    $holdUntil = (Get-Date).AddSeconds(14)
+    while ((Get-Date) -lt $holdUntil) {
+        Assert-Time
         [void][Fg]::Claim($form.Handle)
         if ($Jiggle) { [Fg]::Jiggle() }
         [System.Windows.Forms.Application]::DoEvents()
         Start-Sleep -Milliseconds 200
     }
 
+    Assert-Time
     $status = Invoke-ScreenSense @("--data-dir", $data, "--config", $config, "status")
     Write-Log $status.Text.Trim()
     if ($status.Text -notmatch "running") { Write-Log "[!!] status does not report a running sensor"; $failed = 1 }
