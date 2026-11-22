@@ -62,6 +62,8 @@ enum Action {
     WizardAgentToggle(i32),
     /// Reload the summary for the chosen period (0 today, 1 yesterday, 2 week).
     Summary(i32),
+    /// Show the masked image of one row, if it is still stored.
+    ShowImage(i32),
     SelectRow(i32),
     DeleteRow(i32),
     DeleteProgram,
@@ -118,6 +120,8 @@ struct ExtraReply {
     retention: Option<appdata::Retention>,
     update: Option<appdata::UpdateCheck>,
     summary: Option<appdata::Summary>,
+    /// `Some(None)` means "asked, nothing stored"; `None` means "not asked".
+    image: Option<Option<String>>,
 }
 
 fn apply_snapshot(ui: &AppWindow, s: &Snapshot, reload: bool) {
@@ -246,6 +250,21 @@ fn apply_extra(ui: &AppWindow, extra: ExtraReply, lang: Lang) {
     if let Some(values) = &extra.retention {
         apply_retention(ui, values);
     }
+    if let Some(image) = &extra.image {
+        // `Some(Some(path))`: load the masked JPEG. `Some(None)`: nothing stored,
+        // which the viewer explains rather than showing an empty box.
+        match image {
+            Some(path) => match load_image(std::path::Path::new(path)) {
+                Ok(pixels) => {
+                    ui.set_history_image(pixels);
+                    ui.set_history_image_found(true);
+                }
+                Err(_) => ui.set_history_image_found(false),
+            },
+            None => ui.set_history_image_found(false),
+        }
+        ui.set_image_open(true);
+    }
     if let Some(summary) = &extra.summary {
         crate::controller::apply_summary(ui, summary, lang);
     }
@@ -263,6 +282,29 @@ fn apply_extra(ui: &AppWindow, extra: ExtraReply, lang: Lang) {
         ui.set_update_busy(false);
     }
 }
+/// Load a stored JPEG into a Slint image, with a size cap.
+///
+/// The file is a masked image the pipeline wrote; this only decodes it. A corrupt
+/// or oversized file returns an error and the viewer says the image is missing
+/// rather than showing something unexpected.
+pub fn load_image(path: &std::path::Path) -> anyhow::Result<slint::Image> {
+    /// A stored image is at most `capture.image_max_width` wide; this cap only
+    /// guards against a corrupt or replaced file.
+    const MAX_PIXELS: u64 = 40_000_000;
+    let reader = image::ImageReader::open(path)
+        .with_context(|| format!("cannot open {}", path.display()))?
+        .with_guessed_format()?;
+    let decoded = reader.decode().context("cannot decode the image")?;
+    let (w, h) = (decoded.width(), decoded.height());
+    if u64::from(w) * u64::from(h) > MAX_PIXELS {
+        anyhow::bail!("the image is too large to display");
+    }
+    let rgba = decoded.to_rgba8();
+    let buffer =
+        slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(rgba.as_raw(), w, h);
+    Ok(slint::Image::from_rgba8(buffer))
+}
+
 fn clear_tiles(ui: &AppWindow) {
     for set in [
         AppWindow::set_count_frames,
@@ -537,6 +579,17 @@ fn perform(service: &mut Service, extra: &mut Extra, action: Action, id: u64) ->
                 out.summary = Some(summary);
                 ""
             })
+        }
+        Action::ShowImage(row) => {
+            let privacy = history::current_privacy(&service.config_path).0;
+            let found = match (extra.history_frame_id(row), privacy) {
+                (Some(id), Some(privacy)) => history::frame_image(&service.store, &privacy, id)
+                    .ok()
+                    .flatten(),
+                _ => None,
+            };
+            out.image = Some(found.map(|p| p.display().to_string()));
+            Ok("")
         }
         Action::SelectRow(row) => {
             extra.selected_row = row;
@@ -1149,6 +1202,7 @@ fn run() -> anyhow::Result<()> {
         query_from_ui(&ui, None)
     )), with ui);
     bind!(on_history_select, |row| Action::SelectRow(row));
+    bind!(on_history_show_image, |row| Action::ShowImage(row));
     bind!(on_history_delete_one, |row| Action::DeleteRow(row));
     bind!(on_history_delete_app, |_app| Action::DeleteProgram);
     bind!(on_history_export, |format| Action::Export(

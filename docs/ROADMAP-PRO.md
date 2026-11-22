@@ -245,8 +245,11 @@ Done:
   the count drops by exactly one), and an export file is written into the
   temporary data directory.
 
-Still open: the page has no "open the masked image" view; the row only says
-whether one exists.
+The masked image can be opened from the row: the viewer shows the stored JPEG
+(the copy whose masked words are blacked out in the pixels), refuses a path that
+would leave the data directory, and says the image is no longer stored when the
+retention sweep has already removed it. A corrupt or oversized file shows the same
+"no longer stored" message rather than something unexpected.
 
 ## Phase 4 — One-click agent integration
 
@@ -356,8 +359,8 @@ Done:
   43.8 MB. Busy (worst case, a change every second): 35 % of one core, 44.4 MB.
   Memory did not grow between 20 s and 35 s.
 
-Still open: the theme is stored (`gui.theme`) but the window follows the system
-scheme only; applying the stored choice is phase 8 work.
+The stored theme choice is applied at start-up and on change; phase 8 added that
+(the `Theme` global gained an explicit `scheme` property).
 
 ## Phase 7 — Release quality
 

@@ -532,6 +532,10 @@ export component AppWindow inherits Window {
     in property <bool> history-complete: true;
     in property <string> history-status;
     in property <int> history-selected: -1;
+    // The masked image of the picked row, when one is still stored.
+    in-out property <bool> image-open: false;
+    in property <image> history-image;
+    in property <bool> history-image-found: false;
 
     // ---- privacy ------------------------------------------------------------------
     in property <[string]> rule-title-only;
@@ -580,6 +584,7 @@ export component AppWindow inherits Window {
     callback history-filter-range(int);
     callback history-load-more();
     callback history-select(int);
+    callback history-show-image(int);
     callback history-delete-one(int);
     callback history-delete-app(string);
     callback history-export(int);
@@ -1121,12 +1126,12 @@ export component AppWindow inherits Window {
                                                 overflow: elide;
                                             }
                                         }
-                                        if root.history-has-image[i] : Image {
-                                            source: @image-url("icons/monitor.svg");
-                                            width: 13px;
-                                            height: 13px;
+                                        if root.history-has-image[i] : IconButton {
+                                            icon: @image-url("icons/monitor.svg");
+                                            label: root.text(Str.image-open);
                                             y: (parent.height - self.height) / 2;
-                                            colorize: Theme.accent;
+                                            enabled: root.idle;
+                                            clicked => { root.history-show-image(i); }
                                         }
                                         IconButton {
                                             icon: @image-url("icons/trash.svg");
@@ -2155,6 +2160,74 @@ export component AppWindow inherits Window {
             }
         }
     }
+    // ---- the masked image ----------------------------------------------------------
+    if root.image-open : Rectangle {
+        background: Theme.scrim;
+        image-focus := FocusScope {
+            visible: root.image-open;
+            enabled: root.image-open;
+            capture-key-pressed(event) => {
+                if (event.text == Key.Escape) {
+                    root.image-open = false;
+                    return accept;
+                }
+                return reject;
+            }
+            Rectangle {
+                x: 12px;
+                width: parent.width - 24px;
+                y: 12px;
+                height: parent.height - 24px;
+                background: Theme.surface;
+                border-radius: Theme.radius-l;
+                border-width: 1px;
+                border-color: Theme.line;
+                VerticalLayout {
+                    padding: 14px;
+                    spacing: 10px;
+                    Text {
+                        text: root.text(Str.image-title);
+                        color: Theme.ink;
+                        font-size: 17px;
+                        font-weight: 700;
+                    }
+                    Note {
+                        text: root.text(Str.image-why);
+                    }
+                    Rectangle {
+                        vertical-stretch: 1;
+                        background: Theme.surface-alt;
+                        border-radius: Theme.radius-m;
+                        clip: true;
+                        if root.history-image-found : Image {
+                            source: root.history-image;
+                            image-fit: contain;
+                            width: parent.width;
+                            height: parent.height;
+                        }
+                        if !root.history-image-found : Text {
+                            text: root.text(Str.image-missing);
+                            color: Theme.muted;
+                            font-size: Theme.font-small;
+                            wrap: word-wrap;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                    }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Rectangle { horizontal-stretch: 1; }
+                        Action {
+                            suggested: true;
+                            text: root.text(Str.done);
+                            clicked => { root.image-open = false; }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     // ---- confirmation ------------------------------------------------------------
     modal-focus := FocusScope {
         visible: root.confirm-kind != 0;

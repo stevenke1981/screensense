@@ -604,6 +604,79 @@ enabled=false
         }
     }
 
+    // The masked image viewer: write a real JPEG into the data directory, point a
+    // row at it, and open it through the same dispatcher the button uses.
+    {
+        use screensense_core::types::NewFrame;
+        let data = service
+            .store
+            .data_dir()
+            .map(|d| d.to_path_buf())
+            .unwrap_or_else(|| output.join("data"));
+        let day = data.join("images").join("fixture");
+        std::fs::create_dir_all(&day)?;
+        // A tiny image with a black band, drawn here so the test owns every pixel.
+        let mut img = image::RgbaImage::from_pixel(320, 180, image::Rgba([250, 250, 252, 255]));
+        for y in 70..110 {
+            for x in 20..300 {
+                img.put_pixel(x, y, image::Rgba([0, 0, 0, 255]));
+            }
+        }
+        let rel = "images/fixture/masked.jpg";
+        // JPEG has no alpha channel; the stored pipeline image is RGB too.
+        let rgb = image::DynamicImage::ImageRgba8(img).to_rgb8();
+        rgb.save_with_format(day.join("masked.jpg"), image::ImageFormat::Jpeg)?;
+        let frame_id = service.store.frame_insert(&NewFrame {
+            ts: screensense_core::now(),
+            app: "code.exe".into(),
+            title: "fixture with a masked image".into(),
+            text: "synthetic masked text".into(),
+            image: Some(rel.into()),
+            reason: "first".into(),
+        })?;
+
+        let mut img_extra = CtlExtra::default();
+        let query = crate::history::Query {
+            range: crate::history::Range::Day,
+            limit: 50,
+            ..Default::default()
+        };
+        let reply = perform(
+            service,
+            &mut img_extra,
+            Action::History(Box::new(query)),
+            950,
+        );
+        apply_reply(ui, 950, reply, Lang::En);
+        // Find the row that has an image and open it.
+        let row = (0..ui.get_history_frame_ids().row_count())
+            .find(|i| ui.get_history_has_image().row_data(*i) == Some(true))
+            .ok_or_else(|| anyhow::anyhow!("no row with an image is on screen"))?;
+        let reply = perform(service, &mut img_extra, Action::ShowImage(row as i32), 951);
+        apply_reply(ui, 951, reply, Lang::En);
+        if !ui.get_image_open() {
+            bail!("the image viewer did not open");
+        }
+        if !ui.get_history_image_found() {
+            bail!("the viewer did not find the stored image");
+        }
+        ui.set_english(true);
+        apply_texts(ui, Lang::En);
+        screenshot(ui, &output.join("26-image-viewer-en.png"))?;
+        ui.set_image_open(false);
+
+        // A row whose image was removed says so instead of showing an empty box.
+        std::fs::remove_file(day.join("masked.jpg"))?;
+        let reply = perform(service, &mut img_extra, Action::ShowImage(row as i32), 952);
+        apply_reply(ui, 952, reply, Lang::En);
+        if ui.get_history_image_found() {
+            bail!("the viewer claimed an image that is no longer on disk");
+        }
+        screenshot(ui, &output.join("27-image-missing-en.png"))?;
+        ui.set_image_open(false);
+        service.store.frame_delete(frame_id)?;
+    }
+
     // Summary: spans for the aggregation (frames carry the text, spans the time).
     {
         use screensense_core::types::Tier;

@@ -58,6 +58,7 @@ again from Settings.
 | ![History](images/history-en.png) | ![Privacy rules](images/privacy-zh.png) |
 | ![Agents](images/agents-en.png) | ![Settings](images/settings-en.png) |
 | ![Summary](images/summary-en.png) | ![Dark theme](images/overview-dark-en.png) |
+| ![The masked image viewer](images/image-viewer-en.png) | |
 
 These are the PNGs the verification run renders (`screensense-gui --verify-ui`),
 so they are the real window rather than drawings of it.
@@ -69,7 +70,10 @@ so they are the real window rather than drawings of it.
 1. **Overview** shows whether privacy settings are usable, daemon/stop/pause state, capture and analysis configuration, backend capability, and real history counts. It has explicit Pause and Clear pause controls. It never displays captured text or image content. Invalid config/privacy rules block capture and analysis and hide counts. If stored history has a different privacy-rule hash, the snapshot reports `policy_pending`, hides history counts and cached heartbeat notes, but still reports daemon state accurately. Refresh does not purge this data.
 2. **History** shows what was on screen: a search box (over already-redacted text
    only), a program filter, a time range and a virtualised list with "load more".
-   Each row can be deleted, each program's records can be deleted as a group, and
+   A row with a stored image has a button that opens it; the viewer shows the
+   masked JPEG, refuses any path that would leave the data directory, and says the
+   image is no longer stored when retention has removed it. Each row can be
+   deleted, each program's records can be deleted as a group, and
    the current filter can be exported to JSON or Markdown. Rows the current rules
    no longer allow are not shown; unusable rules show nothing.
 3. **Capture & analysis** displays backend and capture capability, the OCR engine reported by the sensor, image-retention configuration, and analyzer model configuration. It is a configuration/status view, not a capture test, and does not show screen contents.

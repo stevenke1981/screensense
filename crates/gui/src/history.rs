@@ -419,6 +419,56 @@ fn short_time(ts: f64) -> String {
     }
 }
 
+/// Where a stored image lives, resolved inside the data directory.
+///
+/// The stored value is a relative path (`images/2026-10-10/135803_114.jpg`).
+/// Anything that would leave the data directory is refused, exactly as the CLI's
+/// `shot` command does: a corrupt or hostile row must not make the window read an
+/// arbitrary file.
+pub fn image_path(data_dir: &Path, rel: &str) -> Option<std::path::PathBuf> {
+    let mut path = data_dir.to_path_buf();
+    let mut any = false;
+    for part in rel.split(['/', '\\']) {
+        if part.is_empty() || part == "." {
+            continue;
+        }
+        if part == ".." || part.contains(':') || part.contains('\0') {
+            return None;
+        }
+        path.push(part);
+        any = true;
+    }
+    any.then_some(path)
+}
+
+/// The image of one stored frame, if it is still on disk and the current rules
+/// still allow this window to be shown at all.
+///
+/// Returns the path so the caller can decide what to do with it (the window loads
+/// it; nothing here reads the pixels).
+pub fn frame_image(
+    store: &Store,
+    privacy: &Privacy,
+    frame_id: i64,
+) -> Result<Option<std::path::PathBuf>> {
+    let Some(frame) = store.frame_get(frame_id)? else {
+        return Ok(None);
+    };
+    if !may_show(privacy, &frame) {
+        return Ok(None);
+    }
+    let Some(rel) = frame.image.as_deref() else {
+        return Ok(None);
+    };
+    let Some(data_dir) = store.data_dir() else {
+        return Ok(None);
+    };
+    let Some(path) = image_path(data_dir, rel) else {
+        return Ok(None);
+    };
+    Ok(path.is_file().then_some(path))
+}
+
 /// Delete one stored moment, image included.
 pub fn delete_entry(store: &Store, frame_id: i64) -> Result<()> {
     store
@@ -642,6 +692,52 @@ mod tests {
         ]);
         let apps = apps(&store, NOW, Range::Day).unwrap();
         assert_eq!(apps, vec!["chrome.exe".to_string(), "code.exe".to_string()]);
+    }
+
+    #[test]
+    fn an_image_path_cannot_leave_the_data_directory() {
+        let dir = std::path::Path::new("/data");
+        assert_eq!(
+            image_path(dir, "images/2026-10-10/1.jpg"),
+            Some(std::path::PathBuf::from("/data/images/2026-10-10/1.jpg"))
+        );
+        assert_eq!(image_path(dir, "../etc/passwd"), None);
+        assert_eq!(image_path(dir, "images/../../x"), None);
+        assert_eq!(image_path(dir, "C:/x.jpg"), None);
+        assert_eq!(image_path(dir, ""), None);
+        // A leading slash cannot make the path absolute.
+        assert_eq!(
+            image_path(dir, "/etc/x"),
+            Some(std::path::PathBuf::from("/data/etc/x"))
+        );
+    }
+
+    #[test]
+    fn a_frame_without_an_image_returns_none() {
+        let store = store_with(&[("code.exe", "t", "text", NOW)]);
+        let shown = page(&store, &privacy(), NOW, &Query::new()).unwrap();
+        assert!(frame_image(&store, &privacy(), shown.entries[0].frame_id)
+            .unwrap()
+            .is_none());
+    }
+
+    #[test]
+    fn an_image_row_the_rules_now_hide_is_not_offered() {
+        let store = Store::open_in_memory().unwrap();
+        let id = store
+            .frame_insert(&NewFrame {
+                ts: NOW,
+                app: "bank.exe".into(),
+                title: "Statement".into(),
+                text: "synthetic".into(),
+                image: Some("images/x.jpg".into()),
+                ..Default::default()
+            })
+            .unwrap();
+        let mut cfg = screensense_core::config::PrivacyConfig::default();
+        cfg.hidden_apps.push("bank.exe".into());
+        let strict = Privacy::new(&cfg, &Default::default());
+        assert!(frame_image(&store, &strict, id).unwrap().is_none());
     }
 
     #[test]

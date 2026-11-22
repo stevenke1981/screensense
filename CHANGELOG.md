@@ -53,6 +53,10 @@ connection and settings, all with the privacy rules of 0.2.0 unchanged.
   (`EnumWindows` on Windows, `_NET_CLIENT_LIST` on X11), names only.
 - `store::frames_page_filtered`, `frames_count`, `frames_apps`, `forget_app`,
   `errors_count_for_app`.
+- **Masked image viewer** on the History page: the stored JPEG opens in the window
+  (the copy whose masked words are blacked out in the picture), with a refusal to
+  follow a path outside the data directory and an explanation when retention has
+  already removed the file.
 - **Summary page**: total time in front, windows visited, errors seen, the busiest
   hour and time per program as a labelled bar list, for today, yesterday or the
   last seven days. Hidden windows are counted together and never named.
