@@ -9,6 +9,7 @@
 
 mod appdata;
 mod controller;
+mod crashlog;
 mod history;
 mod service;
 mod verification;
@@ -684,9 +685,16 @@ fn perform(service: &mut Service, extra: &mut Extra, action: Action, id: u64) ->
         Action::StartupSaved(sensor) => save_startup(sensor).map(|()| ""),
     };
     let success = result.is_ok();
-    let message = result
-        .map(str::to_string)
-        .unwrap_or_else(|e| format!("{e:#}"));
+    let message = result.map(str::to_string).unwrap_or_else(|e| {
+        // A failed action is worth a record: the window shows the message and the
+        // log keeps the shape of it for a bug report (`scrub` removes the values).
+        crashlog::record(
+            &screensense_core::paths::data_dir(),
+            crashlog::Event::ActionFailed,
+            &format!("{e:#}"),
+        );
+        format!("{e:#}")
+    });
     let snapshot = match service.snapshot(reload) {
         Ok(s) => Some(s),
         Err(e) => {
@@ -947,6 +955,11 @@ fn run() -> anyhow::Result<()> {
         let mut service = match Service::open(data, config) {
             Ok(s) => s,
             Err(e) => {
+                crashlog::record(
+                    &screensense_core::paths::data_dir(),
+                    crashlog::Event::DataOpenFailed,
+                    &format!("{e:#}"),
+                );
                 let msg = format!("Cannot open data / 無法開啟資料：{e:#}");
                 let _ = weak.upgrade_in_event_loop(move |ui| {
                     ui.set_busy(false);
@@ -1138,15 +1151,45 @@ fn run() -> anyhow::Result<()> {
     let _ = tray.hide();
     timer.stop();
     let _ = tx.send((0, Action::Stop));
-    worker
-        .join()
-        .map_err(|_| anyhow::anyhow!("desktop worker panicked"))?;
+    if let Err(panic) = worker.join() {
+        crashlog::record(
+            &screensense_core::paths::data_dir(),
+            crashlog::Event::WorkerPanicked,
+            &format!("{panic:?}"),
+        );
+        anyhow::bail!("desktop worker panicked");
+    }
     result?;
     Ok(())
 }
 
 fn main() {
+    // A panic must leave a record that is safe to share, and must never print
+    // anything of the screen. `crashlog::scrub` keeps only the shape of a message.
+    std::panic::set_hook(Box::new(|info| {
+        let detail = match info.payload().downcast_ref::<&str>() {
+            Some(text) => (*text).to_string(),
+            None => match info.payload().downcast_ref::<String>() {
+                Some(text) => text.clone(),
+                None => "non-string panic payload".to_string(),
+            },
+        };
+        let location = info
+            .location()
+            .map(|l| format!("{}:{}", l.file(), l.line()))
+            .unwrap_or_else(|| "unknown location".to_string());
+        crashlog::record(
+            &screensense_core::paths::data_dir(),
+            crashlog::Event::Panic,
+            &format!("{detail} at {location}"),
+        );
+    }));
     if let Err(e) = run() {
+        crashlog::record(
+            &screensense_core::paths::data_dir(),
+            crashlog::Event::LoopFailed,
+            &format!("{e:#}"),
+        );
         eprintln!("screensense-gui: {e:#}");
         std::process::exit(1);
     }

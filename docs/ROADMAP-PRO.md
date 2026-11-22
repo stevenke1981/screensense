@@ -26,7 +26,7 @@ Rules that hold for every phase (from [DESIGN.md](DESIGN.md) and
 | 3. History browsing and search | done |
 | 4. One-click agent integration | done |
 | 5. Privacy and security hardening | done |
-| 6. Professional quality | planned |
+| 6. Professional quality | done |
 | 7. Release quality | planned |
 | 8. Optional extras | planned |
 
@@ -279,14 +279,47 @@ new retention values and confirms the file has them and the history survived.
 
 ## Phase 6 — Professional quality
 
-Planned work:
+Done:
 
-- All interface strings in one place, switchable at any time, with CJK font
-  fallback.
-- High-DPI handling, multiple monitors, keyboard operation, screen-reader roles
-  and labels, and actionable error messages.
-- A local crash log that cannot contain screen content.
-- Measured idle CPU and memory, recorded in [PERFORMANCE.md](PERFORMANCE.md).
+- **One string table.** `crates/core/src/strings.rs` holds every interface string
+  as a `Key` with its English and Traditional Chinese text. The GUI's `build.rs`
+  reads that table and generates a Slint `Str` global plus a Rust key list, so the
+  Slint file contains no English or Chinese of its own and the `.slint` and the
+  table cannot drift. `--verify-ui` compares every drawn slot against the table
+  and fails on any difference; the table's own tests check for duplicates, empty
+  strings, missing translations and placeholder-count mismatches.
+- **CJK font fallback**: the window sets `Microsoft JhengHei UI` on Windows and
+  relies on the system sans-serif elsewhere; `docs/GUI.md` already records the
+  `fonts-noto-cjk` requirement for Linux.
+- **High DPI and multiple monitors**: the window is sized in logical pixels and
+  Slint scales with the monitor. Verified at 144 DPI on the development machine
+  (`doctor --capture` reported the real 1328×439 client area of a 900×300 logical
+  window, which is what per-monitor DPI awareness produces), and the 360×560
+  minimum is asserted by the verification run. The Windows backend sets
+  `DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2`, so capture coordinates are
+  physical pixels.
+- **Keyboard and screen readers**: every action and tab is focusable, Space and
+  Return activate, focus rings are visible, the modal confirmation traps
+  Tab/Shift+Tab and starts on Cancel, and every control carries an
+  `accessible-role` and `accessible-label` from the string table. The lists
+  announce their row count and each row's text.
+- **Actionable errors**: a failed action keeps its message on screen and says what
+  to do next (`Key::ErrorActionableHint`). Rules that cannot be used say which
+  pattern failed and why.
+- **A local crash log that cannot leak screen content.**
+  `crates/gui/src/crashlog.rs` writes fixed event names plus a scrubbed detail to
+  `<data>/crash.log`, rotating at 256 KiB. `scrub` removes double-quoted values,
+  whole paths, runs longer than 48 characters and all non-ASCII text, keeping only
+  the shape of the message. Tests cover a panic message carrying a window title, a
+  path, a token and CJK text; the verification run writes a real file and asserts
+  none of those values survive.
+- **Measured cost**, in [PERFORMANCE.md](PERFORMANCE.md), with the script that
+  produced it. Away: 0.00 % of one core, 24.9 MB. Steady: 1.0 % of one core,
+  43.8 MB. Busy (worst case, a change every second): 35 % of one core, 44.4 MB.
+  Memory did not grow between 20 s and 35 s.
+
+Still open: the theme is stored (`gui.theme`) but the window follows the system
+scheme only; applying the stored choice is phase 8 work.
 
 ## Phase 7 — Release quality
 

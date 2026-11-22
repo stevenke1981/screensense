@@ -160,6 +160,15 @@ pub fn apply_wizard(ui: &AppWindow, wizard: &Wizard, lang: Lang) {
     ui.set_wizard_apps(strings(&names));
     ui.set_wizard_app_choices(numbers(&choices));
     ui.set_wizard_summary(strings(&wizard.summary()));
+    ui.set_crash_log_note(
+        lang.format(
+            Key::CrashLogNote,
+            &[&crate::crashlog::path(&screensense_core::paths::data_dir())
+                .display()
+                .to_string()],
+        )
+        .into(),
+    );
     match &wizard.ocr {
         crate::wizard::OcrStatus::Unknown => {
             ui.set_wizard_ocr_state(0);

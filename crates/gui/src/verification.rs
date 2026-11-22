@@ -683,6 +683,38 @@ enabled=false
         }
     }
 
+// The crash log: a panic-shaped message must lose its values but keep its shape,
+    // and the file must be written in the data directory.
+    {
+        let data = service
+            .store
+            .data_dir()
+            .map(|d| d.to_path_buf())
+            .unwrap_or_else(|| output.join("data"));
+        crate::crashlog::record(
+            &data,
+            crate::crashlog::Event::Panic,
+            "called `Option::unwrap()` on a `None` value for window \"Payroll 2027 - Excel\"",
+        );
+        crate::crashlog::record(
+            &data,
+            crate::crashlog::Event::ActionFailed,
+            r"cannot open C:\Users\someone\Documents\payroll.xlsx",
+        );
+        let file = crate::crashlog::path(&data);
+        let text = std::fs::read_to_string(&file)?;
+        for forbidden in ["Payroll", "Excel", "payroll.xlsx", "someone", "Documents"] {
+            if text.contains(forbidden) {
+                bail!("the crash log contains {forbidden:?}: {text}");
+            }
+        }
+        for required in ["panic", "action-failed", "Option::unwrap"] {
+            if !text.contains(required) {
+                bail!("the crash log lost {required:?}: {text}");
+            }
+        }
+    }
+
     // The new pages render, in both languages.
     for (page, zh, en) in [
         (1, "14-history-zh.png", "15-history-en.png"),

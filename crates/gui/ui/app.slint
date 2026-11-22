@@ -476,6 +476,7 @@ export component AppWindow inherits Window {
     // show (`pause-text`, `paths-text`): Slint has no string replacement.
     in property <string> pause-text;
     in property <string> paths-text;
+    in property <string> crash-log-note;
 
     // ---- first-run guide ----------------------------------------------------------
     in-out property <bool> wizard-open: false;
@@ -1606,6 +1607,10 @@ export component AppWindow inherits Window {
                             Note {
                                 text: root.notes == "" ? (root.text(Str.no-problems-yet)) : root.notes;
                                 color: Theme.ink;
+                            }
+                            Note {
+                                text: root.crash_log_note;
+                                font-size: Theme.font-caption;
                             }
                         }
 
