@@ -6,15 +6,16 @@
 //! `win_uia.rs` and `win_ocr.rs`.
 
 use std::cell::Cell;
+use std::fs::File;
 use std::io;
-use std::os::windows::process::CommandExt;
+use std::mem::{size_of, size_of_val};
+use std::os::windows::io::AsRawHandle;
 use std::path::Path;
-use std::process::{Command, Stdio};
 
-use windows::core::{w, PCWSTR};
+use windows::core::{w, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{
-    CloseHandle, ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND, ERROR_MORE_DATA, HANDLE,
-    RPC_E_CHANGED_MODE, WIN32_ERROR,
+    CloseHandle, DuplicateHandle, DUPLICATE_SAME_ACCESS, ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND,
+    ERROR_MORE_DATA, HANDLE, RPC_E_CHANGED_MODE, WIN32_ERROR,
 };
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
 use windows::Win32::System::Registry::{
@@ -22,18 +23,17 @@ use windows::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, KEY_SET_VALUE, REG_OPTION_NON_VOLATILE, REG_SZ, RRF_RT_REG_SZ,
 };
 use windows::Win32::System::Threading::{
-    GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+    CreateProcessW, DeleteProcThreadAttributeList, GetCurrentProcess, GetExitCodeProcess,
+    InitializeProcThreadAttributeList, OpenProcess, UpdateProcThreadAttribute,
+    CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW, EXTENDED_STARTUPINFO_PRESENT,
+    LPPROC_THREAD_ATTRIBUTE_LIST, PROCESS_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION,
+    PROC_THREAD_ATTRIBUTE_HANDLE_LIST, STARTF_USESTDHANDLES, STARTUPINFOEXW, STARTUPINFOW,
+    STARTUPINFOW_FLAGS,
 };
 
 /// `STILL_ACTIVE` as the `u32` that `GetExitCodeProcess` writes (the windows
 /// crate types the constant as `NTSTATUS`, which is the wrong type here).
 const STILL_ACTIVE_CODE: u32 = 259;
-
-/// `CREATE_NO_WINDOW`. Mutually exclusive with `DETACHED_PROCESS`, so it is
-/// the one used: no console is created for a console-subsystem child.
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-/// `CREATE_NEW_PROCESS_GROUP`: Ctrl-C in the launching console does not reach the child.
-const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
 
 const RUN_KEY: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
 const RUN_VALUE: PCWSTR = w!("ScreenSense");
@@ -113,28 +113,264 @@ pub fn pid_alive(pid: u32) -> bool {
     }
 }
 
+/// A kernel handle that is closed on drop.
+struct OwnedKernelHandle(HANDLE);
+
+impl Drop for OwnedKernelHandle {
+    fn drop(&mut self) {
+        // SAFETY: every constructor hands over a handle this process owns, and it
+        // is closed exactly once, here.
+        unsafe {
+            let _ = CloseHandle(self.0);
+        }
+    }
+}
+
+/// An attribute list for `CreateProcessW`, freed on drop.
+struct AttributeList {
+    /// Buffer sized by the first `InitializeProcThreadAttributeList` call; it must
+    /// stay put, since the list header points into it.
+    _buffer: Vec<u8>,
+    list: LPPROC_THREAD_ATTRIBUTE_LIST,
+}
+
+impl Drop for AttributeList {
+    fn drop(&mut self) {
+        // SAFETY: the pointer came from a successful initialisation and is
+        // deleted exactly once.
+        unsafe { DeleteProcThreadAttributeList(self.list) };
+    }
+}
+
+/// Build an attribute list that names exactly the handles the child may inherit.
+///
+/// Rust's own `Command` always calls `CreateProcessW` with
+/// `bInheritHandles = TRUE` when it redirects a standard stream, which lets a
+/// detached child keep *every* inheritable handle of the caller alive — a pipe
+/// that a shell or an agent opened to read our output, for instance. That is
+/// why `screensense daemon start` could leave its caller waiting forever for an
+/// EOF that never came. This list restricts inheritance to the three standard
+/// handles.
+fn handle_list(handles: &[HANDLE]) -> io::Result<AttributeList> {
+    let mut size = 0usize;
+    // SAFETY: a size query with no buffer; it fails with ERROR_INSUFFICIENT_BUFFER
+    // and writes the required size, which is the documented contract.
+    unsafe { InitializeProcThreadAttributeList(None, 1, None, &mut size) }
+        .or_else(|e| {
+            if e.code().0 as u32 == 0x8007_007A {
+                Ok(())
+            } else {
+                Err(e)
+            }
+        })
+        .map_err(|e| io::Error::other(e.to_string()))?;
+    if size == 0 {
+        return Err(io::Error::other("empty attribute list size"));
+    }
+    let mut buffer = vec![0u8; size];
+    let mut list = LPPROC_THREAD_ATTRIBUTE_LIST(buffer.as_mut_ptr().cast());
+    // SAFETY: `buffer` is `size` bytes, the size the call above asked for.
+    unsafe { InitializeProcThreadAttributeList(Some(list), 1, None, &mut size) }
+        .map_err(|e| io::Error::other(e.to_string()))?;
+    let list_guard = AttributeList {
+        _buffer: buffer,
+        list,
+    };
+    list = list_guard.list;
+    // SAFETY: `handles` outlives the call; the attribute copies the values.
+    unsafe {
+        UpdateProcThreadAttribute(
+            list,
+            0,
+            PROC_THREAD_ATTRIBUTE_HANDLE_LIST as usize,
+            Some(handles.as_ptr().cast()),
+            size_of_val(handles),
+            None,
+            None,
+        )
+    }
+    .map_err(|e| io::Error::other(e.to_string()))?;
+    Ok(list_guard)
+}
+
+/// An inheritable duplicate of `file`'s handle, closed on drop.
+///
+/// The original `File` keeps its own permission and sharing flags; only the
+/// duplicate is marked inheritable, and the attribute list decides whether the
+/// child actually receives it.
+fn inheritable_duplicate(file: &File) -> io::Result<OwnedKernelHandle> {
+    let mut copy = HANDLE::default();
+    // SAFETY: `file` owns a live handle, `copy` is a valid out pointer, and
+    // `bInheritHandle = true` is the permission the child needs.
+    unsafe {
+        DuplicateHandle(
+            GetCurrentProcess(),
+            HANDLE(file.as_raw_handle()),
+            GetCurrentProcess(),
+            &mut copy,
+            0,
+            true,
+            DUPLICATE_SAME_ACCESS,
+        )
+    }
+    .map_err(|e| io::Error::other(e.to_string()))?;
+    Ok(OwnedKernelHandle(copy))
+}
+
+/// An inheritable handle to `path` opened for appending.
+fn inheritable_log_handle(path: &Path) -> io::Result<(File, OwnedKernelHandle)> {
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)?;
+    let handle = inheritable_duplicate(&file)?;
+    Ok((file, handle))
+}
+
+/// The null device, opened for appending; a valid standard handle for a child.
+fn null_handle() -> io::Result<(File, OwnedKernelHandle)> {
+    inheritable_log_handle(Path::new("NUL"))
+}
+
+/// Quote one argument for `CommandLineToArgvW`, which is how Rust and C runtimes
+/// split a command line: backslashes are literal except before a quote, where
+/// each one has to be doubled, and an embedded quote is escaped with a backslash.
+fn quote_argument(arg: &str) -> String {
+    if !arg.is_empty() && !arg.contains([' ', '\t', '\n', '\r', '"']) {
+        return arg.to_string();
+    }
+    let mut out = String::with_capacity(arg.len() + 2);
+    out.push('"');
+    let mut backslashes = 0usize;
+    for ch in arg.chars() {
+        match ch {
+            '\\' => backslashes += 1,
+            '"' => {
+                // A quote is preceded by twice the pending backslashes, plus one.
+                out.extend(std::iter::repeat_n('\\', backslashes * 2 + 1));
+                out.push('"');
+                backslashes = 0;
+            }
+            _ => {
+                out.extend(std::iter::repeat_n('\\', backslashes));
+                backslashes = 0;
+                out.push(ch);
+            }
+        }
+    }
+    // Trailing backslashes are doubled so they do not escape the closing quote.
+    out.extend(std::iter::repeat_n('\\', backslashes * 2));
+    out.push('"');
+    out
+}
+
+/// The command line for `exe args…`, quoted for `CommandLineToArgvW`.
+fn command_line(exe: &Path, args: &[&str]) -> io::Result<Vec<u16>> {
+    let mut text = quote_argument(&exe.to_string_lossy());
+    for arg in args {
+        text.push(' ');
+        text.push_str(&quote_argument(arg));
+    }
+    if text.contains('\0') {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "command line contains a NUL character",
+        ));
+    }
+    let mut wide: Vec<u16> = text.encode_utf16().collect();
+    wide.push(0);
+    Ok(wide)
+}
+
 /// Start `exe args…` detached from this process: no console window, own
 /// process group, stdin closed, stdout/stderr appended to `log` or discarded.
+///
+/// The child inherits only those three handles. Nothing else the caller holds
+/// open — a pipe to a shell, an agent's output capture — stays alive through the
+/// daemon, so `daemon start` returns and its caller sees end-of-file.
 pub fn spawn_detached(exe: &Path, args: &[&str], log: Option<&Path>) -> io::Result<u32> {
-    let (out, err) = match log {
+    let (stdin_file, stdin) = null_handle()?;
+    let (stdout_file, stdout, stderr_file, stderr) = match log {
         Some(path) => {
-            let file = std::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(path)?;
-            (Stdio::from(file.try_clone()?), Stdio::from(file))
+            let (file, handle) = inheritable_log_handle(path)?;
+            // Each standard handle needs its own duplicate: the child closes them
+            // independently, and the attribute list names two entries.
+            let duplicate = duplicate_inheritable(&handle)?;
+            (file, handle, None, duplicate)
         }
-        None => (Stdio::null(), Stdio::null()),
+        None => {
+            let (a, ah) = null_handle()?;
+            let (b, bh) = null_handle()?;
+            (a, ah, Some(b), bh)
+        }
     };
-    let child = Command::new(exe)
-        .args(args)
-        .stdin(Stdio::null())
-        .stdout(out)
-        .stderr(err)
-        .creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP)
-        .spawn()?;
-    // Dropping `Child` closes our handle to it without killing it.
-    Ok(child.id())
+    let list = handle_list(&[stdin.0, stdout.0, stderr.0])?;
+    let startup = STARTUPINFOEXW {
+        StartupInfo: STARTUPINFOW {
+            cb: size_of::<STARTUPINFOEXW>() as u32,
+            dwFlags: STARTUPINFOW_FLAGS(STARTF_USESTDHANDLES.0),
+            hStdInput: stdin.0,
+            hStdOutput: stdout.0,
+            hStdError: stderr.0,
+            ..Default::default()
+        },
+        lpAttributeList: list.list,
+    };
+    let mut line = command_line(exe, args)?;
+    let mut info = PROCESS_INFORMATION::default();
+    // SAFETY: `line` is NUL-terminated and writable for the call; `startup` and
+    // `info` are valid for the call; the attribute list lives as long as they do.
+    unsafe {
+        CreateProcessW(
+            PCWSTR::null(),
+            Some(PWSTR(line.as_mut_ptr())),
+            None,
+            None,
+            true,
+            CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP | EXTENDED_STARTUPINFO_PRESENT,
+            None,
+            PCWSTR::null(),
+            &startup.StartupInfo,
+            &mut info,
+        )
+    }
+    .map_err(|e| io::Error::other(e.to_string()))?;
+    // SAFETY: both handles belong to the new process and are closed exactly once.
+    unsafe {
+        let _ = CloseHandle(info.hThread);
+        let _ = CloseHandle(info.hProcess);
+    }
+    // Keep the list alive until after CreateProcessW has read it.
+    drop((
+        list,
+        stdin_file,
+        stdin,
+        stdout_file,
+        stdout,
+        stderr_file,
+        stderr,
+    ));
+    Ok(info.dwProcessId)
+}
+
+/// A second inheritable handle to the same kernel object.
+fn duplicate_inheritable(handle: &OwnedKernelHandle) -> io::Result<OwnedKernelHandle> {
+    let mut copy = HANDLE::default();
+    // SAFETY: `handle` is a live handle of this process, `copy` is a valid out
+    // pointer, and asking for an inheritable duplicate is what the child needs.
+    unsafe {
+        DuplicateHandle(
+            GetCurrentProcess(),
+            handle.0,
+            GetCurrentProcess(),
+            &mut copy,
+            0,
+            true,
+            DUPLICATE_SAME_ACCESS,
+        )
+    }
+    .map_err(|e| io::Error::other(e.to_string()))?;
+    Ok(OwnedKernelHandle(copy))
 }
 
 // ---------------------------------------------------------------------------
