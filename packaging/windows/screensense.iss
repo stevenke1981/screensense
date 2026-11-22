@@ -92,6 +92,45 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: 
 ; Opening the GUI does not start recording.
 Filename: "{app}\screensense-gui.exe"; Description: "Launch ScreenSense"; Flags: nowait postinstall skipifsilent
 
+[Code]
+// Where ScreenSense keeps history, configuration and logs. The same paths the
+// program itself uses (`paths::data_dir` / `paths::config_path`).
+function HistoryDir: String;
+begin
+  Result := ExpandConstant('{localappdata}\screensense');
+end;
+
+function ConfigDir: String;
+begin
+  Result := ExpandConstant('{appdata}\screensense');
+end;
+
+// Uninstall asks what to do with the recorded history. The default keeps it, so
+// an uninstall followed by a reinstall does not silently lose data, and the erase
+// choice names exactly what it removes.
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+var
+  Erase: Integer;
+begin
+  if CurUninstallStep <> usPostUninstall then
+    exit;
+  if not DirExists(HistoryDir) and not DirExists(ConfigDir) then
+    exit;
+  Erase := MsgBox(
+    'Keep your ScreenSense history, configuration and logs?' + #13#10 + #13#10 +
+    'Yes  - keep them (default). A later install will use them again.' + #13#10 +
+    'No   - permanently delete the recorded history, masked images, logs,' + #13#10 +
+    '       configuration file and sensitive-window marks.' + #13#10 + #13#10 +
+    'Either way the programs and shortcuts are removed. Deletion is not a' + #13#10 +
+    'forensic erase: backups and storage media are not covered.',
+    mbConfirmation, MB_YESNO or MB_DEFBUTTON1);
+  if Erase = IDNO then
+  begin
+    DelTree(HistoryDir, True, True, True);
+    DelTree(ConfigDir, True, True, True);
+  end;
+end;
+
 ; What setup manages, exactly:
 ;  - program files under {app}, shortcuts, and Inno's standard per-user
 ;    uninstall registration;
@@ -101,4 +140,5 @@ Filename: "{app}\screensense-gui.exe"; Description: "Launch ScreenSense"; Flags:
 ;  - an optional post-install launch of the GUI (skipped when silent).
 ; Never managed: PATH, shell profiles, services, a recording daemon or its
 ; autostart, MCP configuration, user config, databases, images or hooks.
-; There is no [UninstallRun] or [UninstallDelete].
+; There is no [UninstallRun] or [UninstallDelete]: the only deletion is the
+; confirmed `CurUninstallStepChanged` above, and it defaults to keeping the data.

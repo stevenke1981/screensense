@@ -683,7 +683,7 @@ enabled=false
         }
     }
 
-// The crash log: a panic-shaped message must lose its values but keep its shape,
+    // The crash log: a panic-shaped message must lose its values but keep its shape,
     // and the file must be written in the data directory.
     {
         let data = service
@@ -712,6 +712,21 @@ enabled=false
             if !text.contains(required) {
                 bail!("the crash log lost {required:?}: {text}");
             }
+        }
+    }
+
+    // The update check. It runs only when the user presses the button; in the
+    // verification run it is opt-in, because a test must not require a network.
+    if std::env::var_os("SCREENSENSE_VERIFY_NETWORK").is_some() {
+        let check = crate::appdata::check_update(std::time::Duration::from_secs(10));
+        if check.error.is_some() {
+            bail!("the update check failed: {:?}", check.error);
+        }
+        if check.latest.is_none() {
+            bail!("the update check returned no version");
+        }
+        if check.current != screensense_core::VERSION {
+            bail!("the update check reported the wrong current version");
         }
     }
 
