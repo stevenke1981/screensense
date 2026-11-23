@@ -25,6 +25,21 @@ pub struct PurgeStats {
     pub commands_deleted: u64,
 }
 
+impl PurgeStats {
+    /// Did this purge change anything?
+    ///
+    /// A rules-hash change with no rows to remove is the normal case — a new rule
+    /// that no stored window matches — and must not fill the log. Used by the
+    /// daemon and the CLI so "nothing happened" is quiet in both.
+    pub fn changed(&self) -> bool {
+        self.spans_hidden > 0
+            || self.spans_downgraded > 0
+            || self.frames_deleted > 0
+            || self.errors_deleted > 0
+            || self.commands_deleted > 0
+    }
+}
+
 /// Re-check every stored row against the CURRENT rules and delete/hide what would no longer be recorded.
 ///
 /// * spans: a window that is now Hidden loses its title (and its frames and errors); one that is
@@ -230,6 +245,53 @@ pub fn mark_sensitive(store: &Store, app: &str, title: &str, now: Ts) -> crate::
 
 pub fn is_marked_sensitive(store: &Store, app: &str, title: &str) -> crate::Result<bool> {
     Ok(store.meta_get(&mark_key(app, title))?.is_some())
+}
+
+// ---------------------------------------------------------------------------
+// Clearing the marks
+// ---------------------------------------------------------------------------
+
+/// What clearing the marks did.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ClearedMarks {
+    pub removed: u64,
+}
+
+/// How many sensitive-window marks are stored.
+pub fn mark_count(store: &Store) -> crate::Result<u64> {
+    Ok(store.meta_keys_with_prefix(MARK_PREFIX)?.len() as u64)
+}
+
+/// Forget every sensitive-window mark.
+///
+/// A mark exists to protect a window whose content was judged sensitive; it has no
+/// expiry, so without this a window that once showed a secret would be title-only
+/// for good. Clearing is the user's decision, and it is a *widening* action, which
+/// is why it is never automatic: nothing in the configuration, the daemon or an
+/// agent can reach it, only an explicit command or button.
+///
+/// The rows the marks already caused to be deleted stay deleted: this does not and
+/// cannot bring history back.
+pub fn clear_marks(store: &Store) -> crate::Result<ClearedMarks> {
+    let keys = store.meta_keys_with_prefix(MARK_PREFIX)?;
+    let removed = store.meta_delete_keys(&keys)?;
+    if removed > 0 {
+        // The sensor caches "is this window marked?", so it has to look again.
+        store.invalidate_privacy()?;
+    }
+    Ok(ClearedMarks { removed })
+}
+
+/// When each mark was made, newest first: `(timestamp, )`. The keys are hashes, so
+/// this never reveals which window a mark belongs to.
+pub fn mark_ages(store: &Store) -> crate::Result<Vec<Ts>> {
+    let mut ages: Vec<Ts> = store
+        .meta_prefix_values(MARK_PREFIX)?
+        .into_iter()
+        .filter_map(|v| v.parse::<f64>().ok())
+        .collect();
+    ages.sort_by(|a, b| b.total_cmp(a));
+    Ok(ages)
 }
 
 #[cfg(test)]
@@ -689,6 +751,64 @@ mod tests {
         assert!(
             is_marked_sensitive(&store, "C:\\Program Files\\chrome.exe", "⠋ Statement").unwrap()
         );
+    }
+
+    #[test]
+    fn marks_can_be_counted_listed_and_cleared() {
+        let store = Store::open_in_memory().unwrap();
+        assert_eq!(mark_count(&store).unwrap(), 0);
+        mark_sensitive(&store, "excel.exe", "Payroll", 10.0).unwrap();
+        mark_sensitive(&store, "chrome.exe", "Statement", 20.0).unwrap();
+        assert_eq!(mark_count(&store).unwrap(), 2);
+        // Ages are the stored timestamps, newest first, and reveal no window.
+        assert_eq!(mark_ages(&store).unwrap(), vec![20.0, 10.0]);
+        let cleared = clear_marks(&store).unwrap();
+        assert_eq!(cleared.removed, 2);
+        assert_eq!(mark_count(&store).unwrap(), 0);
+        assert!(!is_marked_sensitive(&store, "excel.exe", "Payroll").unwrap());
+        // Clearing again is a no-op rather than an error.
+        assert_eq!(clear_marks(&store).unwrap().removed, 0);
+    }
+
+    #[test]
+    fn clearing_marks_does_not_delete_history_or_the_rules_hash() {
+        let store = Store::open_in_memory().unwrap();
+        let p = privacy_with(|_| {});
+        purge_if_rules_changed(&store, &p).unwrap();
+        mark_sensitive(&store, "excel.exe", "Payroll", 10.0).unwrap();
+        store
+            .frame_insert(&crate::types::NewFrame {
+                ts: 1.0,
+                app: "code.exe".into(),
+                title: "main.rs".into(),
+                text: "fn main() {}".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        let hash_before = store.meta_get(HASH_KEY).unwrap();
+        let frames_before = store.history_counts().unwrap();
+        clear_marks(&store).unwrap();
+        assert_eq!(
+            store.history_counts().unwrap(),
+            frames_before,
+            "clearing a mark must not delete history"
+        );
+        assert_eq!(
+            store.meta_get(HASH_KEY).unwrap(),
+            hash_before,
+            "and must not disturb the rules hash"
+        );
+    }
+
+    #[test]
+    fn clearing_marks_survives_a_purge_that_would_keep_them() {
+        // `purge --all` preserves marks; clearing is the only way to drop them.
+        let store = Store::open_in_memory().unwrap();
+        mark_sensitive(&store, "excel.exe", "Payroll", 10.0).unwrap();
+        store.wipe().unwrap();
+        assert_eq!(mark_count(&store).unwrap(), 1);
+        assert_eq!(clear_marks(&store).unwrap().removed, 1);
+        assert_eq!(mark_count(&store).unwrap(), 0);
     }
 
     #[test]

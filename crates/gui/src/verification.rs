@@ -805,6 +805,26 @@ enabled=false
         }
     }
 
+    // Clearing the sensitive-window marks: the one widening action, so it must be
+    // explicit and must not touch history.
+    {
+        let store = screensense_core::store::Store::open_in_memory().unwrap();
+        screensense_core::purge::mark_sensitive(&store, "excel.exe", "Payroll", 10.0)?;
+        screensense_core::purge::mark_sensitive(&store, "chrome.exe", "Statement", 20.0)?;
+        if screensense_core::purge::mark_count(&store)? != 2 {
+            bail!("the marks were not stored");
+        }
+        let before = service.store.history_counts()?;
+        let reply = perform(service, &mut CtlExtra::default(), Action::ClearMarks, 960);
+        apply_reply(ui, 960, reply, Lang::En);
+        if ui.get_marks_count() != 0 {
+            bail!("the window still reports {} marks", ui.get_marks_count());
+        }
+        if service.store.history_counts()? != before {
+            bail!("clearing the marks changed the history");
+        }
+    }
+
     // The crash log: a panic-shaped message must lose its values but keep its shape,
     // and the file must be written in the data directory.
     {

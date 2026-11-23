@@ -563,6 +563,7 @@ export component AppWindow inherits Window {
     in property <string> update-status;
     in property <bool> update-busy: false;
     in property <string> export-status;
+    in property <int> marks-count: 0;
     in property <string> wizard-title;
     in property <string> wizard-step-label;
     in property <[string]> wizard-summary;
@@ -602,6 +603,7 @@ export component AppWindow inherits Window {
     callback agent-test();
     callback open-config();
     callback schedule-add();
+    callback marks-clear();
     callback setup-guide();
 
     out property <string> state-title: !root.usable ? root.text(Str.state-blocked)
@@ -1800,6 +1802,31 @@ export component AppWindow inherits Window {
                                 }
                                 Rectangle { horizontal-stretch: 1; }
                             }
+                            Group {
+                                Row {
+                                    last: true;
+                                    label: root.text(Str.marks-title);
+                                    description: root.text(Str.marks-note);
+                                    value: root.marks-count == 0
+                                        ? root.text(Str.marks-none)
+                                        : "" + root.marks-count;
+                                }
+                            }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                Action {
+                                    text: root.text(Str.marks-clear);
+                                    destructive: true;
+                                    enabled: !root.busy && root.idle && root.marks-count > 0;
+                                    restore-focus: root.idle && root.focus-return == 9;
+                                    focus-restored => { root.focus-return = 0; }
+                                    clicked => {
+                                        root.confirm-kind = 9;
+                                        root.focus-return = 9;
+                                    }
+                                }
+                                Rectangle { horizontal-stretch: 1; }
+                            }
                         }
                     }
                 }
@@ -2279,6 +2306,7 @@ export component AppWindow inherits Window {
                             : root.confirm-kind == 4 ? root.text(Str.confirm-discard-title)
                             : root.confirm-kind == 5 ? root.text(Str.confirm-cleanup-title)
                             : root.confirm-kind == 8 ? root.text(Str.confirm-restore-title)
+                            : root.confirm-kind == 9 ? root.text(Str.confirm-forgive-title)
                             : root.text(Str.confirm-save-title);
                         color: Theme.ink;
                         font-size: 18px;
@@ -2291,6 +2319,7 @@ export component AppWindow inherits Window {
                             : root.confirm-kind == 4 ? root.text(Str.confirm-discard-body)
                             : root.confirm-kind == 5 ? root.text(Str.confirm-cleanup-body)
                             : root.confirm-kind == 8 ? root.text(Str.confirm-restore-body)
+                            : root.confirm-kind == 9 ? root.text(Str.confirm-forgive-body)
                             : root.text(Str.confirm-save-body);
                         color: Theme.ink;
                         font-size: Theme.font-body;
@@ -2305,8 +2334,8 @@ export component AppWindow inherits Window {
                         }
                         confirm-button := Action {
                             text: root.confirm-kind == 2 ? root.text(Str.clear-history-button) : root.text(Str.confirm);
-                            destructive: root.confirm-kind == 2 || root.confirm-kind == 5 || root.confirm-kind == 8;
-                            suggested: root.confirm-kind != 2 && root.confirm-kind != 5 && root.confirm-kind != 8;
+                            destructive: root.confirm-kind == 2 || root.confirm-kind == 5 || root.confirm-kind == 8 || root.confirm-kind == 9;
+                            suggested: root.confirm-kind != 2 && root.confirm-kind != 5 && root.confirm-kind != 8 && root.confirm-kind != 9;
                             clicked => {
                                 root.focus-return = 0;
                                 if (root.confirm-kind == 1) {
@@ -2319,6 +2348,8 @@ export component AppWindow inherits Window {
                                     root.cleanup();
                                 } else if (root.confirm-kind == 8) {
                                     root.agent-restore(root.agent-selected);
+                                } else if (root.confirm-kind == 9) {
+                                    root.marks-clear();
                                 } else {
                                     root.refresh(true);
                                 }

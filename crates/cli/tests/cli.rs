@@ -1471,10 +1471,11 @@ fn purge_applies_new_rules_and_purge_all_needs_confirmation() {
     sb.record("1", &["cargo build"]).ok();
     drop(s);
 
-    // Under the default rules nothing goes.
+    // Under the default rules nothing goes, and the command says so in one line
+    // instead of printing a column of zeroes.
     let o = sb.run(&["purge"]).ok();
     assert!(
-        o.stdout.contains("deleted): 0") && o.stdout.contains("other frames deleted:   0"),
+        o.stdout.contains("Nothing in the stored history conflicts"),
         "{}",
         o.stdout
     );
@@ -1508,9 +1509,14 @@ fn purge_applies_new_rules_and_purge_all_needs_confirmation() {
     assert!(!sb.run(&["recent", "60"]).stdout.contains("SecretProject"));
     drop(s);
 
-    // Again: nothing left to do.
+    // Again: nothing left to do, and the command says that rather than printing
+    // a column of zeroes.
     let o = sb.run(&["purge"]).ok();
-    assert!(o.stdout.contains("errors deleted): 0"), "{}", o.stdout);
+    assert!(
+        o.stdout.contains("Nothing in the stored history conflicts"),
+        "{}",
+        o.stdout
+    );
 
     // --all without --yes, not on a terminal: refused, data intact.
     let o = sb.run(&["purge", "--all"]);
@@ -2558,6 +2564,71 @@ fn failures_are_one_line_on_stderr() {
 // ---------------------------------------------------------------------------
 // doctor --capture against a real X server (runs when Xvfb and the demo window exist)
 // ---------------------------------------------------------------------------
+
+#[test]
+fn forgive_clears_marks_but_never_restores_deleted_history() {
+    let sb = Sandbox::new();
+    // A mark is made by the daemon when on-screen text looks sensitive; the store
+    // is used directly here so the test needs no screen.
+    let store = screensense_core::store::Store::open(&sb.data).unwrap();
+    screensense_core::purge::mark_sensitive(&store, "excel.exe", "Payroll 2027", 100.0).unwrap();
+    assert_eq!(screensense_core::purge::mark_count(&store).unwrap(), 1);
+    store
+        .frame_insert(&screensense_core::types::NewFrame {
+            ts: 1.0,
+            app: "code.exe".into(),
+            title: "main.rs".into(),
+            text: "fn main() {}".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    let frames_before = store.history_counts().unwrap();
+    drop(store);
+
+    // Without confirmation the command changes nothing (stdin is empty here).
+    let out = sb.run(&["forgive"]);
+    assert_eq!(out.code, 0);
+    assert!(out.stdout.contains("Nothing was changed"), "{}", out.stdout);
+    let store = screensense_core::store::Store::open(&sb.data).unwrap();
+    assert_eq!(
+        screensense_core::purge::mark_count(&store).unwrap(),
+        1,
+        "a refusal must keep the marks"
+    );
+    drop(store);
+
+    let out = sb.run(&["forgive", "--yes"]);
+    assert_eq!(out.code, 0);
+    assert!(out.stdout.contains("forgotten"), "{}", out.stdout);
+    let store = screensense_core::store::Store::open(&sb.data).unwrap();
+    assert_eq!(screensense_core::purge::mark_count(&store).unwrap(), 0);
+    assert_eq!(
+        store.history_counts().unwrap(),
+        frames_before,
+        "clearing a mark must neither restore nor delete history"
+    );
+    drop(store);
+
+    let out = sb.run(&["forgive", "--yes"]);
+    assert!(
+        out.stdout.contains("No windows are marked"),
+        "{}",
+        out.stdout
+    );
+}
+
+#[test]
+fn purge_says_so_in_one_line_when_nothing_conflicts() {
+    let sb = Sandbox::new();
+    let out = sb.run(&["purge"]);
+    assert_eq!(out.code, 0);
+    assert!(
+        out.stdout
+            .contains("Nothing in the stored history conflicts"),
+        "expected the quiet one-line answer, got: {}",
+        out.stdout
+    );
+}
 
 #[cfg(target_os = "linux")]
 mod x11 {

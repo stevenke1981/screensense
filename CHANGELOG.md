@@ -53,6 +53,11 @@ connection and settings, all with the privacy rules of 0.2.0 unchanged.
   (`EnumWindows` on Windows, `_NET_CLIENT_LIST` on X11), names only.
 - `store::frames_page_filtered`, `frames_count`, `frames_apps`, `forget_app`,
   `errors_count_for_app`.
+- **`screensense forgive`** and a "Forget the marks…" action on the Data page:
+  forget the persistent "this window was sensitive" marks, which until now could
+  only be removed by deleting the data directory. It asks first, it is the only
+  action that widens what is recorded, and the history the marks already deleted
+  is not restored.
 - **Masked image viewer** on the History page: the stored JPEG opens in the window
   (the copy whose masked words are blacked out in the picture), with a refusal to
   follow a path outside the data directory and an explanation when retention has
@@ -73,8 +78,8 @@ connection and settings, all with the privacy rules of 0.2.0 unchanged.
 
 ### Changed
 
-- The window has eight pages: Overview, History, Capture, Privacy, Agents,
-  Settings, Diagnose and Data. The raw TOML editor moved to Settings; the rule
+- The window has nine pages: Summary, Overview, History, Capture, Privacy,
+  Agents, Settings, Diagnose and Data. The raw TOML editor moved to Settings; the rule
   editor, schedule and retention are on Privacy.
 - Every interface string comes from `crates/core/src/strings.rs`. The GUI's build
   script generates the Slint bridge from that table, so the Slint file contains no
@@ -84,6 +89,12 @@ connection and settings, all with the privacy rules of 0.2.0 unchanged.
   against the window, history paging/search/deletion/export, the privacy editor
   and schedule, agent install/restore/removal and the live MCP connection test.
   The update check runs only with `SCREENSENSE_VERIFY_NETWORK=1`.
+
+### Changed
+
+- A purge that changes nothing is quiet: the daemon skips the log line and
+  `screensense purge` answers in one sentence instead of printing a column of
+  zeroes. A purge that removes something still logs every count.
 
 ### Fixed
 

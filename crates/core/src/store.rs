@@ -690,6 +690,58 @@ impl Store {
         Ok(())
     }
 
+    /// Every meta key starting with `prefix`, sorted.
+    ///
+    /// `LIKE` is avoided so a prefix containing `_` or `%` cannot match more than
+    /// intended, which matters for the sensitive-window marks: deleting too many
+    /// keys would silently widen the privacy rules.
+    pub fn meta_keys_with_prefix(&self, prefix: &str) -> crate::Result<Vec<String>> {
+        let mut st = self
+            .conn
+            .prepare_cached("SELECT key FROM meta WHERE key >= ?1 ORDER BY key")?;
+        let rows = st.query_map([prefix], |r| r.get::<_, String>(0))?;
+        Ok(rows
+            .collect::<rusqlite::Result<Vec<_>>>()?
+            .into_iter()
+            .filter(|k| k.starts_with(prefix))
+            .collect())
+    }
+
+    /// The values of every meta row whose key starts with `prefix`, in key order.
+    pub fn meta_prefix_values(&self, prefix: &str) -> crate::Result<Vec<String>> {
+        let mut st = self
+            .conn
+            .prepare_cached("SELECT value FROM meta WHERE key >= ?1 ORDER BY key")?;
+        let rows = st.query_map([prefix], |r| r.get::<_, String>(0))?;
+        let keys = self.meta_keys_with_prefix(prefix)?;
+        // `meta` has no rowid order to rely on, so pair keys and values explicitly.
+        let values: Vec<String> = rows.collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(if values.len() == keys.len() {
+            values
+        } else {
+            keys.iter()
+                .filter_map(|k| self.meta_get(k).ok().flatten())
+                .collect()
+        })
+    }
+
+    /// Delete every meta row whose key starts with `prefix`; returns how many went.
+    pub fn meta_delete_keys(&self, keys: &[String]) -> crate::Result<u64> {
+        if keys.is_empty() {
+            return Ok(0);
+        }
+        let tx = self.immediate()?;
+        let mut removed = 0u64;
+        {
+            let mut st = tx.prepare_cached("DELETE FROM meta WHERE key = ?1")?;
+            for key in keys {
+                removed += st.execute([key])? as u64;
+            }
+        }
+        tx.commit()?;
+        Ok(removed)
+    }
+
     /// Daemon liveness: JSON of `Heartbeat` under key "heartbeat". A corrupt value reads as None.
     pub fn heartbeat(&self) -> crate::Result<Option<Heartbeat>> {
         Ok(self

@@ -250,10 +250,15 @@ they had, and frames of the same app under a different title are not touched:
 the mark is for that title only. A browser tab or document with another title
 is classified afresh.
 
-The retroactive purge below does not consult marks and does not clear them.
-Neither does `purge --all`. A mark goes only when you delete the database's
-`config.sensitive.*` rows or the data directory. Dropping a frame for
-*too little text* does not mark the window.
+A mark has no expiry: a window that once showed a password stays title-only
+until you decide otherwise. The retroactive purge below does not consult marks and
+does not clear them, and neither does `purge --all`; the only ways to remove one are
+`screensense forgive` (or the Data page's "Forget the marks…", both of which ask
+first) and deleting the data directory. Clearing a mark makes the window recordable
+again and **does not bring back** the frames and errors it already caused to be
+deleted; it is the one action in ScreenSense that widens what is recorded, so it is
+never automatic and nothing in the config, the daemon or an MCP tool can reach it.
+Dropping a frame for *too little text* does not mark the window.
 
 ## Shell commands
 

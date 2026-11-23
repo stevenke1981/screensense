@@ -194,6 +194,13 @@ pub enum Cmd {
         yes: bool,
     },
 
+    /// Forget the "this window was sensitive" marks (they never expire on their own)
+    Forgive {
+        /// Do not ask for confirmation
+        #[arg(long, short = 'y')]
+        yes: bool,
+    },
+
     /// Apply the retention limits now (old images, frames, commands, errors)
     Sweep,
 

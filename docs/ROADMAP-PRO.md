@@ -73,6 +73,9 @@ change retention, theme and sign-in behaviour, and check for updates.
 3. Rule removal matched a different rendering than the list showed.
 4. Multi-setting actions failed on their second write (stale baseline).
 5. The summary mapped two columns of a three-column query, so it was always empty.
+8. A window that once showed a secret was title-only forever with no way out, and
+   a purge that changed nothing filled the log with zeroes. Both are now closed;
+   see `docs/OPEN-ISSUES.md` items 12 and 14.
 6. A mistyped pause time would have blocked recording entirely.
 7. `hour_of_day` accepted nonsense timestamps.
 

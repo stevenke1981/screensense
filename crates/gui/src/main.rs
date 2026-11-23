@@ -21,7 +21,7 @@ use controller::{
     query_from_ui, retention_from_ui, rule_edits, Extra,
 };
 use history::{Format, Range};
-use screensense_core::{edit::Edit, i18n::Lang, integrations::Agent, store::Store};
+use screensense_core::{edit::Edit, i18n::Lang, integrations::Agent, purge, store::Store};
 use service::{Service, Snapshot};
 use slint::{ComponentHandle, Global};
 use std::{
@@ -64,6 +64,8 @@ enum Action {
     Summary(i32),
     /// Show the masked image of one row, if it is still stored.
     ShowImage(i32),
+    /// Forget every sensitive-window mark (a widening action: it asks first in the UI).
+    ClearMarks,
     SelectRow(i32),
     DeleteRow(i32),
     DeleteProgram,
@@ -122,6 +124,8 @@ struct ExtraReply {
     summary: Option<appdata::Summary>,
     /// `Some(None)` means "asked, nothing stored"; `None` means "not asked".
     image: Option<Option<String>>,
+    marks: Option<u64>,
+    cleared: Option<u64>,
 }
 
 fn apply_snapshot(ui: &AppWindow, s: &Snapshot, reload: bool) {
@@ -264,6 +268,18 @@ fn apply_extra(ui: &AppWindow, extra: ExtraReply, lang: Lang) {
             None => ui.set_history_image_found(false),
         }
         ui.set_image_open(true);
+    }
+    if let Some(marks) = extra.marks {
+        ui.set_marks_count(i32::try_from(marks).unwrap_or(i32::MAX));
+    }
+    if let Some(cleared) = extra.cleared {
+        ui.set_message(
+            lang.format(
+                screensense_core::strings::Key::MarksCleared,
+                &[&cleared.to_string()],
+            )
+            .into(),
+        );
     }
     if let Some(summary) = &extra.summary {
         crate::controller::apply_summary(ui, summary, lang);
@@ -579,6 +595,18 @@ fn perform(service: &mut Service, extra: &mut Extra, action: Action, id: u64) ->
                 out.summary = Some(summary);
                 ""
             })
+        }
+        Action::ClearMarks => {
+            let outcome = purge::clear_marks(&service.store);
+            if outcome.is_ok() {
+                out.marks = purge::mark_count(&service.store).ok();
+            }
+            outcome
+                .map(|cleared| {
+                    out.cleared = Some(cleared.removed);
+                    ""
+                })
+                .map_err(anyhow::Error::from)
         }
         Action::ShowImage(row) => {
             let privacy = history::current_privacy(&service.config_path).0;
@@ -1219,6 +1247,7 @@ fn run() -> anyhow::Result<()> {
     bind!(on_rule_remove, |kind, index| Action::RuleRemoveRow(
         kind, index
     ));
+    bind!(on_marks_clear, Action::ClearMarks);
     bind!(on_schedule_add, Action::ScheduleAdd {
         from: ui.get_schedule_from().to_string(),
         to: ui.get_schedule_to().to_string(),

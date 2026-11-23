@@ -204,6 +204,7 @@ fn run_with_app(app: App, cmd: Cmd) -> anyhow::Result<i32> {
         Cmd::Pause { minutes } => pause(&app, minutes),
         Cmd::Resume => resume(&app),
         Cmd::Purge { all, yes } => purge_cmd(&app, all, yes),
+        Cmd::Forgive { yes } => forgive_cmd(&app, yes),
         Cmd::Sweep => sweep(&app),
         Cmd::Analyze => analyze(&app),
         Cmd::Insights { n } => insights(&app, n),
@@ -888,6 +889,16 @@ fn purge_cmd(app: &App, all: bool, yes: bool) -> anyhow::Result<i32> {
     if !all {
         warn_problems(app);
         let st = purge::purge(&app.store, &app.privacy).context("purge failed")?;
+        if !st.changed() {
+            // Nothing in the stored history conflicts with the current rules. Saying
+            // so in one line keeps a scripted `purge` quiet without hiding a real
+            // change.
+            say(app.lang.t(
+                "Nothing in the stored history conflicts with the current privacy rules.",
+                "已儲存的歷史與目前隱私規則沒有衝突。",
+            ))?;
+            return Ok(0);
+        }
         // A window that becomes hidden or title-only takes its frames (and errors) with it;
         // those are counted with the window, not in the lines below it.
         say(&format!(
@@ -932,6 +943,53 @@ fn purge_cmd(app: &App, all: bool, yes: bool) -> anyhow::Result<i32> {
         "Deleted all recorded history in {dir}. Settings, sensitive-window marks and pause/stop requests are kept."
     ))?;
     Ok(0)
+}
+
+fn forgive_cmd(app: &App, yes: bool) -> anyhow::Result<i32> {
+    let marks = purge::mark_count(&app.store)?;
+    if marks == 0 {
+        say(app.lang.t(
+            "No windows are marked sensitive.",
+            "目前沒有被標記為敏感的視窗。",
+        ))?;
+        return Ok(0);
+    }
+    if !yes && !confirm(app, marks)? {
+        say(app.lang.t("Nothing was changed.", "沒有任何變更。"))?;
+        return Ok(0);
+    }
+    let cleared = purge::clear_marks(&app.store).context("cannot clear the marks")?;
+    say(&format!(
+        "{} {}",
+        cleared.removed,
+        app.lang.t(
+            "sensitive-window marks forgotten. Those windows are classified by the rules again; history they already lost is not restored.",
+            "個敏感視窗標記已清除。這些視窗會重新依規則分類；先前因此刪除的歷史不會復原。"
+        )
+    ))?;
+    Ok(0)
+}
+
+/// Ask before a widening action. Reads one line from stdin; a non-terminal or an
+/// unreadable answer counts as "no".
+fn confirm(app: &App, marks: u64) -> anyhow::Result<bool> {
+    warn(&format!(
+        "{} {marks}
+{}",
+        app.lang.t(
+            "Forgetting the marks makes these windows recordable again:",
+            "清除標記後，這些視窗會再次可被記錄："
+        ),
+        app.lang.t(
+            "Type 'yes' to continue (anything else cancels):",
+            "輸入 'yes' 繼續（其他任何輸入都會取消）："
+        )
+    ));
+    let mut answer = String::new();
+    if io::stdin().read_line(&mut answer).is_err() {
+        return Ok(false);
+    }
+    Ok(answer.trim().eq_ignore_ascii_case("yes"))
 }
 
 fn sweep(app: &App) -> anyhow::Result<i32> {

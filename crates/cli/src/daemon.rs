@@ -732,6 +732,12 @@ impl Sensor {
 }
 
 fn log_purge(st: &purge::PurgeStats) {
+    // A rules change with nothing to remove is the common case (a new rule that no
+    // stored window matches). Logging it every time turned the log into noise, so
+    // only a purge that actually removed something is recorded.
+    if !st.changed() {
+        return;
+    }
     log(&format!(
         "privacy rules changed: {} spans hidden, {} spans downgraded, {} frames, {} errors, {} commands deleted",
         st.spans_hidden, st.spans_downgraded, st.frames_deleted, st.errors_deleted, st.commands_deleted
