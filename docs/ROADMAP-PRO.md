@@ -95,6 +95,7 @@ Run on this machine, in this worktree, after the last commit:
 | `cargo fmt --all --check` | clean |
 | `cargo clippy --workspace --all-targets -- -D warnings` | clean |
 | `cargo test --workspace` | 103 CLI unit, 40 CLI integration, 391 core, 75 GUI, 32 platform (2 ignored, run below) |
+| language | default Traditional Chinese, `--lang en` English; the globe re-renders every string (asserted both directions in `--verify-ui`) |
 | `cargo test -p screensense-platform -- --ignored` | both native Windows fixtures pass (PrintWindow 885×205 + Windows OCR, 7 words; memory-only OCR) |
 | `cargo test -p screensense-platform --test detached_stdio` | passes; end-of-file in about 14 ms |
 | `scripts/verify-fixture.ps1` | capture 1328×439 in 55 ms, OCR 6 lines / 12 words, only the fixture's own window |
