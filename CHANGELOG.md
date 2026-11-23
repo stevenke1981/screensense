@@ -98,6 +98,10 @@ connection and settings, all with the privacy rules of 0.2.0 unchanged.
 
 ### Fixed
 
+- **`screensense-gui --lang en --help` was rejected as an unknown argument.** The
+  help and version flags were only recognised in the first position, and
+  `--verify-ui` only checked the argument right after it. Options are now accepted
+  in any order, an unknown option still fails, and the usage text lists everything.
 - **The language button did nothing and the default was inverted.** Clicking the
   globe only flipped a flag nobody read, and `--lang en` selected Traditional
   Chinese while `--lang zh` selected English. The window now starts in Traditional

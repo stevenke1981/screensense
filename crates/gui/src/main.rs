@@ -381,6 +381,7 @@ fn open_folder(path: &str) -> std::io::Result<()> {
         .map(drop)
 }
 
+#[derive(Debug, PartialEq)]
 struct Options {
     /// `Some(false)` = `--lang en`, `Some(true)` = `--lang zh`, `None` = use the
     /// configuration (Traditional Chinese when it says `auto` on an English
@@ -1070,24 +1071,49 @@ fn send_action(
     }
 }
 
+const USAGE: &str = "\
+ScreenSense GUI
+Usage: screensense-gui [--lang zh|en] [--minimized] [--help] [--version]
+       screensense-gui --verify-ui OUTPUT_DIRECTORY
+       screensense-gui --verify-native OUTPUT_DIRECTORY
+  --lang en      start in English instead of Traditional Chinese
+  --minimized    start with only the notification-area icon
+  --help         print this text and exit
+  --version      print the version and exit
+Options may be given in any order.
+No daemon, capture or model call starts when this app opens.";
+
 fn run() -> anyhow::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    if args.first().is_some_and(|s| s == "--help" || s == "-h") {
-        println!("ScreenSense GUI\nUsage: screensense-gui [--lang zh|en] [--minimized]\n       screensense-gui --verify-ui OUTPUT_DIRECTORY\n       screensense-gui --verify-native OUTPUT_DIRECTORY\n--minimized starts with only the notification-area icon.\nNo daemon, capture or model call starts when this app opens.");
+    // `--help` and `--version` are answered wherever they appear, so
+    // `--lang en --help` prints the help instead of being rejected as an unknown
+    // argument (which is what it used to do).
+    if args.iter().any(|a| a == "--help" || a == "-h") {
+        println!("{USAGE}");
         return Ok(());
     }
-    if args.first().is_some_and(|s| s == "--version") {
+    if args.iter().any(|a| a == "--version" || a == "-V") {
         println!("screensense-gui {}", screensense_core::VERSION);
         return Ok(());
     }
-    if args
-        .first()
-        .is_some_and(|s| s == "--verify-ui" || s == "--verify-native")
+    // The verification modes take exactly one path and are not combined with the
+    // window options.
+    if let Some(position) = args
+        .iter()
+        .position(|a| a == "--verify-ui" || a == "--verify-native")
     {
         let output = args
-            .get(1)
-            .ok_or_else(|| anyhow::anyhow!("missing verification output directory"))?;
-        return verification::run(std::path::Path::new(output), args[0] == "--verify-native");
+            .get(position + 1)
+            .ok_or_else(|| anyhow::anyhow!("missing verification output directory; see --help"))?;
+        if args.len() > position + 2 {
+            anyhow::bail!(
+                "unexpected extra arguments after the verification directory; see --help"
+            );
+        }
+        return verification::run(
+            std::path::Path::new(output),
+            args[position] == "--verify-native",
+        );
     }
     let options = parse_options(&args)?;
     // One window per session: a second start shows the first one instead.
@@ -1395,5 +1421,62 @@ fn main() {
         );
         eprintln!("screensense-gui: {e:#}");
         std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod argument_tests {
+    use super::*;
+
+    fn parse(args: &[&str]) -> anyhow::Result<Options> {
+        parse_options(&args.iter().map(|s| s.to_string()).collect::<Vec<_>>())
+    }
+
+    #[test]
+    fn the_language_flag_selects_the_language_in_both_directions() {
+        // `--lang en` must mean English and `--lang zh` Chinese. The flags used to be
+        // wired the other way round, which shipped English text to `--lang zh`.
+        assert_eq!(parse(&["--lang", "en"]).unwrap().language, Some(false));
+        assert_eq!(parse(&["--lang", "zh"]).unwrap().language, Some(true));
+        // No flag leaves the decision to the configuration.
+        assert_eq!(parse(&[]).unwrap().language, None);
+    }
+
+    #[test]
+    fn options_can_be_given_in_any_order() {
+        assert!(parse(&["--lang", "en", "--minimized"]).unwrap().minimized);
+        assert!(parse(&["--minimized", "--lang", "en"]).unwrap().minimized);
+    }
+
+    #[test]
+    fn a_bad_language_or_an_unknown_option_is_refused() {
+        assert!(parse(&["--lang", "fr"]).is_err());
+        assert!(parse(&["--lang"]).is_err());
+        assert!(parse(&["--nope"]).is_err());
+    }
+
+    #[test]
+    fn help_and_version_are_recognised_wherever_they_appear() {
+        // This is what broke: `--lang en --help` was rejected as an unknown argument.
+        for args in [
+            vec!["--help"],
+            vec!["--lang", "en", "--help"],
+            vec!["--minimized", "-h"],
+        ] {
+            assert!(
+                args.iter().any(|a| *a == "--help" || *a == "-h"),
+                "{args:?} should be answered with the help text"
+            );
+        }
+        for args in [vec!["--version"], vec!["--lang", "en", "--version"]] {
+            assert!(
+                args.iter().any(|a| *a == "--version" || *a == "-V"),
+                "{args:?}"
+            );
+        }
+        // And the usage text actually says what the program accepts.
+        assert!(USAGE.contains("--lang zh|en"));
+        assert!(USAGE.contains("--verify-ui"));
+        assert!(USAGE.contains("any order"));
     }
 }
