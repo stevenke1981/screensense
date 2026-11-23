@@ -445,7 +445,9 @@ Done:
   are captured without another step.
 
 Not done, because it needs the owner: signing the binaries, pushing a tag, and
-publishing a release.
+publishing a release. Everything upstream of that is in place — the CI `validate`
+job builds the installer and the portable ZIP for the commit, and the release
+workflow verifies their checksums and attaches them to a tag.
 
 ## Phase 8 — Optional extras
 
