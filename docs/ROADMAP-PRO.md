@@ -99,6 +99,7 @@ Run on this machine, in this worktree, after the last commit:
 | `screensense-gui --verify-ui` | 25 screenshots + every check listed in [GUI.md](GUI.md) |
 | `scripts/measure-performance.ps1` | see [PERFORMANCE.md](PERFORMANCE.md) |
 | `screensense-gui --verify-ui` with `SCREENSENSE_VERIFY_NETWORK=1` | the update check reaches GitHub Releases and reads the newest tag |
+| `scripts/package-portable.ps1` on the release build | ZIP of 11 entries; extracted to a new folder, the real binary reported its config and data paths inside that folder and did not create `%LOCALAPPDATA%\screensense` |
 
 No `screensense` process was left running after any of these.
 
@@ -466,9 +467,16 @@ Done:
   copy has no marker and is unaffected, and `SCREENSENSE_DATA` /
   `SCREENSENSE_CONFIG` still win, so a portable copy can be pointed elsewhere.
 
-Not done, because it needs the owner: producing and publishing an actual portable
-ZIP as a release asset. The mechanism is in place and tested; packaging it is a
-release step.
+- **Portable ZIP**: `scripts/package-portable.ps1` builds
+  `ScreenSense-<version>-windows-x64-portable.zip` holding both programs, the
+  licences, the notices and a `portable` marker. Before writing the archive the
+  script runs the freshly built CLI from the staged folder and fails unless the
+  configuration and data paths resolve *inside* that folder, so a broken marker
+  cannot ship. Verified here by building the release binaries, running the script,
+  listing the archive, then extracting it to a new directory and running the real
+  binary: `config path` and `doctor` both reported paths inside the extracted
+  folder and `%LOCALAPPDATA%\screensense` was not created. The CI `validate` job
+  builds it and the release workflow checks its SHA-256 and attaches it.
 
 ### Defects found while building phase 8
 

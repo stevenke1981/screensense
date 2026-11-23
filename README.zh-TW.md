@@ -51,6 +51,13 @@ v0.1.0 的壓縮檔與校驗碼請見 [Releases](https://github.com/stevenke1981
 
 **Linux（x86_64，X11 工作階段）。** 下載 `screensense-x86_64-unknown-linux-gnu.tar.gz`（發行工作流程在 Ubuntu 22.04 上建置），把 `screensense` 放到 `PATH` 中；或執行 [`install.sh`](install.sh)（會驗證 SHA-256，安裝到 `~/.local/bin`）。文字辨識需要 `tesseract` 程式：`sudo apt install tesseract-ocr`（視需要加裝語言包，例如 `tesseract-ocr-chi-tra`）。沒有它就不會儲存任何螢幕文字。背景程式透過 `DISPLAY` 環境變數找到你的視窗，所以請在圖形工作階段內啟動它。
 
+**Windows 可攜版（免安裝）**：發行版另附
+`ScreenSense-<版本>-windows-x64-portable.zip`，內含兩個程式與一個 `portable`
+標記檔。只要這個標記檔與程式放在一起，資料庫、遮罩後影像、日誌與設定都會建在
+解壓縮後的資料夾裡，不會寫進使用者設定檔，因此刪除該資料夾就等於全部移除。
+它不會隨登入啟動（那需要在登錄檔寫入值），也不會建立開始功能表項目；詳見壓縮檔
+內的 `PORTABLE-README.txt`。
+
 **從原始碼建置**（需要 Rust 1.89 以上，以及用來編譯內建 SQLite 的 C 編譯器）：
 
 ```

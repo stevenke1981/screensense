@@ -63,7 +63,9 @@ connection and settings, all with the privacy rules of 0.2.0 unchanged.
 - **Theme**: light, dark or follow the system, stored as `gui.theme`.
 - **Portable copy**: a `portable` (or `portable.txt`) marker next to the
   executable keeps the database, images, logs and configuration in that directory
-  instead of the user's profile.
+  instead of the user's profile. `scripts/package-portable.ps1` builds the
+  `ScreenSense-<version>-windows-x64-portable.zip` release asset and verifies the
+  marker before writing it.
 - `edit` (comment-preserving configuration edits: apps, title patterns, text
   rules, schedules, retention, language, images) and `strings` (the interface
   string table) in `screensense-core`; `store::usage_by_app` and

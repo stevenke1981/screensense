@@ -144,6 +144,9 @@ jobs:
           test "$(ls ScreenSense-*-windows-x64-setup.exe | wc -l)" = 1
           test "$(ls ScreenSense-*-windows-x64-setup.sha256 | wc -l)" = 1
           test "$(ls ScreenSense-*-windows-x64-setup.build.json | wc -l)" = 1
+          test "$(ls ScreenSense-*-windows-x64-portable.zip | wc -l)" = 1
+          test "$(ls ScreenSense-*-windows-x64-portable.zip.sha256 | wc -l)" = 1
+          sed 's/[[:cntrl:]]$//' ScreenSense-*-windows-x64-portable.zip.sha256 | sha256sum -c -
           # The .sha256 file is written by PowerShell and has CRLF line endings.
           sed 's/[[:cntrl:]]$//' ScreenSense-*-windows-x64-setup.sha256 | sha256sum -c -
           jq -e --arg sha '${{ github.sha }}' '.commit == $sha and .signed == false' ScreenSense-*-windows-x64-setup.build.json
@@ -156,7 +159,7 @@ jobs:
         run: |
           set -eu
           cd dist
-          sha256sum screensense-*.zip screensense-*.tar.gz package-smoke-*.json ScreenSense-*-windows-x64-setup.exe > SHA256SUMS
+          sha256sum screensense-*.zip screensense-*.tar.gz package-smoke-*.json ScreenSense-*-windows-x64-setup.exe ScreenSense-*-windows-x64-portable.zip > SHA256SUMS
           cat SHA256SUMS
 
       # Manual runs: keep everything as one artifact, publish nothing.
@@ -177,6 +180,8 @@ jobs:
             dist/ScreenSense-*-windows-x64-setup.exe
             dist/ScreenSense-*-windows-x64-setup.sha256
             dist/ScreenSense-*-windows-x64-setup.build.json
+            dist/ScreenSense-*-windows-x64-portable.zip
+            dist/ScreenSense-*-windows-x64-portable.zip.sha256
             dist/SHA256SUMS
           fail_on_unmatched_files: true
           body_path: docs/RELEASE-NOTES.md

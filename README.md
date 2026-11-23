@@ -53,6 +53,14 @@ Find the v0.1.0 archives and checksums at [Releases](https://github.com/stevenke
 
 **Linux (x86_64, X11 session).** Download `screensense-x86_64-unknown-linux-gnu.tar.gz` (the release workflow builds it on Ubuntu 22.04) and put `screensense` on your `PATH`, or run [`install.sh`](install.sh) (verifies the SHA-256, installs to `~/.local/bin`). Text recognition needs the `tesseract` program: `sudo apt install tesseract-ocr` (add language packs such as `tesseract-ocr-chi-tra` as needed). Without it no screen text is stored. The daemon finds your windows through the `DISPLAY` variable, so start it from inside the graphical session.
 
+**Windows portable (no install).** The release also has
+`ScreenSense-<version>-windows-x64-portable.zip`: both programs plus a `portable`
+marker. While that marker sits next to the programs, the database, masked images,
+logs and configuration are created inside the extracted folder instead of your
+user profile, so deleting the folder removes everything. It does not start at
+sign-in (that switch writes a registry value) and it makes no Start Menu entry.
+See `PORTABLE-README.txt` in the archive.
+
 **From source** (Rust 1.89 or newer and a C compiler, for the bundled SQLite):
 
 ```

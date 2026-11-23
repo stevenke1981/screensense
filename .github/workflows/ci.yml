@@ -337,6 +337,9 @@ jobs:
           ./scripts/package-windows.ps1 -BinaryDir $binaries -DependencyDir $assets -OutputDir "$env:RUNNER_TEMP/installer-old" -ExpectedCommit $sha -BinaryCommit $env:binary_commit -InnoCompiler $compiler -AppIdentifier $fixtureId -Version '0.0.0-fixture' -VersionNumber '0.0.0.0'
           ./scripts/package-windows.ps1 -BinaryDir $binaries -DependencyDir $assets -OutputDir "$env:RUNNER_TEMP/installer-upgrade" -ExpectedCommit $sha -BinaryCommit $env:binary_commit -InnoCompiler $compiler -AppIdentifier $fixtureId
           @{ app_id=$fixtureId; commit=$sha } | ConvertTo-Json | Set-Content -LiteralPath "$env:RUNNER_TEMP/installer-fixture-identity.json" -Encoding utf8
+          # The portable ZIP is built here too, and the script itself proves that
+          # the marker keeps data beside the programs instead of in the profile.
+          ./scripts/package-portable.ps1 -BinaryDir $binaries -OutputDir "$env:RUNNER_TEMP/windows-portable" -Version $version
 
       - name: Test isolated per-user installation, upgrade and uninstall
         shell: pwsh
@@ -354,6 +357,8 @@ jobs:
             ${{ runner.temp }}/windows-installer/*.exe
             ${{ runner.temp }}/windows-installer/*.sha256
             ${{ runner.temp }}/windows-installer/*.build.json
+            ${{ runner.temp }}/windows-portable/*.zip
+            ${{ runner.temp }}/windows-portable/*.sha256
           retention-days: 14
           if-no-files-found: error
 
