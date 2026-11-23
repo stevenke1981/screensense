@@ -103,6 +103,7 @@ Run on this machine, in this worktree, after the last commit:
 | `scripts/measure-performance.ps1` | see [PERFORMANCE.md](PERFORMANCE.md) |
 | `screensense-gui --verify-ui` with `SCREENSENSE_VERIFY_NETWORK=1` | the update check reaches GitHub Releases and reads the newest tag |
 | `scripts/package-portable.ps1` on the release build | ZIP of 11 entries; extracted to a new folder, the real binary reported its config and data paths inside that folder and did not create `%LOCALAPPDATA%\screensense` |
+| `docs/OPEN-ISSUES.md` | no item left open: 12 (marks) and 14 (purge logging) are closed; `screensense forgive` and the quiet purge are covered by core, CLI and GUI tests |
 
 No `screensense` process was left running after any of these.
 
