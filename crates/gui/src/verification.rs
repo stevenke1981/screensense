@@ -314,19 +314,35 @@ fn exercise(ui: &AppWindow, service: &mut Service, output: &Path) -> Result<()> 
     if service.store.history_counts()? != [0; 5] || service.store.control()? != control {
         bail!("wipe did not retain privacy controls");
     }
-    ui.set_english(true);
     ui.set_page(0);
     apply_snapshot(ui, &service.snapshot(false)?, false);
-    screenshot(ui, &output.join("06-overview-en.png"))?;
 
-    // The interface is the string table: every label the window draws must be the
-    // table's text for the chosen language, and the table must cover the window.
-    // `set_english` alone only flips a flag; the strings are re-seeded the same way
-    // the real window does it when the language is switched.
-    apply_texts(ui, Lang::En);
-    crate::controller::apply_labels(ui, Lang::En);
+    // The language switch, through the same callback the globe button fires: the
+    // window must re-render its own strings, not just flip a flag. This is what
+    // used to be broken (the globe did nothing in the real window), so it is
+    // exercised through the callback body (`bind_language`) rather than by seeding
+    // the strings by hand.
+    if ui.get_english() {
+        bail!("the verification run should start in Chinese");
+    }
+    if ui.get_texts().row_data(cancel_index()) != Some("取消".into()) {
+        bail!("the window did not start in Traditional Chinese");
+    }
+    ui.set_english(true);
+    crate::bind_language(ui);
     screenshot(ui, &output.join("06-overview-en.png"))?;
     check_strings(ui)?;
+    if ui.get_texts().row_data(cancel_index()) != Some("Cancel".into()) {
+        bail!("pressing the language button did not re-render the strings");
+    }
+    // And back, so the rest of the run stays in Chinese.
+    ui.set_english(false);
+    crate::bind_language(ui);
+    if ui.get_texts().row_data(cancel_index()) != Some("取消".into()) {
+        bail!("switching back to Chinese did not re-render the strings");
+    }
+    // `bind_language` is the body of the globe button's callback, so this is the
+    // same code the real window runs.
 
     // The first-run guide, both languages, from its first step.
     {
@@ -924,6 +940,16 @@ enabled=false
     Ok(())
 }
 
+/// The position of one key in the string table, which is also its slot in
+/// `AppWindow.texts`.
+fn cancel_index() -> usize {
+    use screensense_core::strings::{Key, TABLE};
+    TABLE
+        .iter()
+        .position(|e| e.key == Key::Cancel)
+        .unwrap_or_default()
+}
+
 /// The window's labels are the string table's strings, and the table is complete.
 fn check_strings(ui: &AppWindow) -> Result<()> {
     use screensense_core::strings::{Key, TABLE};
@@ -996,9 +1022,11 @@ pub fn run(output: &Path, native: bool) -> Result<()> {
     #[cfg(windows)]
     ui.set_font_family("Microsoft JhengHei UI".into());
     ui.window().set_size(slint::LogicalSize::new(400.0, 660.0));
-    // The same seeding the real window does before its first paint.
-    crate::controller::apply_labels(&ui, Lang::Zh);
-    apply_texts(&ui, Lang::Zh);
+    // The same seeding the real window does before its first paint. `english` stays
+    // at its default (false = Traditional Chinese), which is what the language
+    // switch check below relies on.
+    ui.set_english(false);
+    crate::bind_language(&ui);
     apply_snapshot(&ui, &service.snapshot(true)?, true);
     ui.set_busy(false);
     ui.set_message("隔離合成資料驗證 / Isolated synthetic fixture".into());

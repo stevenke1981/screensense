@@ -21,7 +21,9 @@ use controller::{
     query_from_ui, retention_from_ui, rule_edits, Extra,
 };
 use history::{Format, Range};
-use screensense_core::{edit::Edit, i18n::Lang, integrations::Agent, purge, store::Store};
+use screensense_core::{
+    config::Config, edit::Edit, i18n::Lang, integrations::Agent, purge, store::Store,
+};
 use service::{Service, Snapshot};
 use slint::{ComponentHandle, Global};
 use std::{
@@ -380,13 +382,16 @@ fn open_folder(path: &str) -> std::io::Result<()> {
 }
 
 struct Options {
-    english: bool,
+    /// `Some(false)` = `--lang en`, `Some(true)` = `--lang zh`, `None` = use the
+    /// configuration (Traditional Chinese when it says `auto` on an English
+    /// machine, matching the documented default).
+    language: Option<bool>,
     minimized: bool,
 }
 
 fn parse_options(args: &[String]) -> anyhow::Result<Options> {
     let mut options = Options {
-        english: false,
+        language: None,
         minimized: false,
     };
     let mut it = args.iter();
@@ -394,8 +399,8 @@ fn parse_options(args: &[String]) -> anyhow::Result<Options> {
         match arg.as_str() {
             "--minimized" => options.minimized = true,
             "--lang" => match it.next().map(String::as_str) {
-                Some("en") => options.english = true,
-                Some("zh") => options.english = false,
+                Some("en") => options.language = Some(false),
+                Some("zh") => options.language = Some(true),
                 _ => anyhow::bail!("--lang takes zh or en; use --help"),
             },
             _ => anyhow::bail!("unknown arguments; use --help"),
@@ -981,6 +986,31 @@ fn theme_name(choice: i32) -> &'static str {
     }
 }
 
+/// Re-render every interface string in the language the window's flag now means.
+///
+/// The globe button flips `english` and then calls this. It is a free function so the
+/// verification harness can exercise exactly the same code, which is what stops the
+/// button from silently doing nothing again.
+pub fn bind_language(ui: &AppWindow) {
+    let lang = lang_of(ui);
+    apply_labels(ui, lang);
+    apply_texts(ui, lang);
+}
+
+/// The language the window's `english` flag currently means.
+pub fn lang_of(ui: &AppWindow) -> Lang {
+    if ui.get_english() {
+        Lang::En
+    } else {
+        Lang::Zh
+    }
+}
+
+/// The configuration file's path, for reading the stored language at start-up.
+fn stored_config_path() -> std::path::PathBuf {
+    service::standard_paths().1
+}
+
 /// The stored theme name, read once at start-up from the store. A missing or
 /// unreadable store means "follow the system", which is the safe default.
 fn stored_theme() -> Option<String> {
@@ -1069,7 +1099,6 @@ fn run() -> anyhow::Result<()> {
     let tray = Tray::new()?;
     #[cfg(windows)]
     ui.set_font_family("Microsoft JhengHei UI".into());
-    ui.set_english(options.english);
     ui.set_version(screensense_core::VERSION.into());
     sync_tray(&tray, &ui);
     let epoch = Arc::new(AtomicU64::new(0_u64));
@@ -1077,14 +1106,32 @@ fn run() -> anyhow::Result<()> {
     let weak = ui.as_weak();
     let tray_weak = tray.as_weak();
     let worker_epoch = epoch.clone();
-    // The language is fixed per run (`--lang`, else the configuration): the
-    // worker needs it to render page data, the event loop to render replies.
-    // The language is fixed for the run: `--lang`, else English (both languages
-    // are always available, so a wrong guess costs one click on the globe).
-    let lang = if options.english { Lang::Zh } else { Lang::En };
-    let ui_lang = lang;
-    apply_labels(&ui, lang);
-    apply_texts(&ui, lang);
+    // Traditional Chinese is the default; `--lang en` (or `language = "en"` in the
+    // configuration) selects English. The globe button changes it at any time, which
+    // is why this is a function of the window's flag rather than a constant.
+    let stored_language = Config::load(&stored_config_path()).config.language;
+    let english = match options.language {
+        Some(true) => false, // --lang zh
+        Some(false) => true, // --lang en
+        None => Lang::resolve(&stored_language) == Lang::En,
+    };
+    ui.set_english(english);
+    let initial = lang_of(&ui);
+    apply_labels(&ui, initial);
+    apply_texts(&ui, initial);
+    {
+        // The globe button: re-render every string, then ask the worker for fresh page
+        // data (its copy is in the old language until the next reply).
+        let tx = tx.clone();
+        let epoch = epoch.clone();
+        let weak = ui.as_weak();
+        ui.on_language_changed(move || {
+            if let Some(ui) = weak.upgrade() {
+                bind_language(&ui);
+                send_action(&tx, &epoch, &ui, Action::Summary(ui.get_summary_range()));
+            }
+        });
+    }
     // The stored theme choice decides light or dark; the default follows the
     // system colour scheme.
     let stored_theme = stored_theme();
@@ -1120,7 +1167,9 @@ fn run() -> anyhow::Result<()> {
             let tray = tray_weak.clone();
             let _ = weak.upgrade_in_event_loop(move |ui| {
                 let current = active.load(Ordering::Acquire);
-                apply_reply(&ui, current, reply, ui_lang);
+                // The language may have changed since the reply was requested, so it
+                // is read from the window now rather than captured at start-up.
+                apply_reply(&ui, current, reply, lang_of(&ui));
                 let _ = is_first_run;
                 if let Some(tray) = tray.upgrade() {
                     sync_tray(&tray, &ui);

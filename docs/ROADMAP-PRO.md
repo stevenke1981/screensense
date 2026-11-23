@@ -104,6 +104,7 @@ Run on this machine, in this worktree, after the last commit:
 | `screensense-gui --verify-ui` with `SCREENSENSE_VERIFY_NETWORK=1` | the update check reaches GitHub Releases and reads the newest tag |
 | `scripts/package-portable.ps1` on the release build | ZIP of 11 entries; extracted to a new folder, the real binary reported its config and data paths inside that folder and did not create `%LOCALAPPDATA%\screensense` |
 | `docs/OPEN-ISSUES.md` | no item left open: 12 (marks) and 14 (purge logging) are closed; `screensense forgive` and the quiet purge are covered by core, CLI and GUI tests |
+| language switch | default Traditional Chinese, `--lang en` (or `language = "en"`) English, and the globe button re-renders every string; asserted in `--verify-ui` through the same function the button calls |
 | documentation audit | `docs/RELEASE-NOTES.md` rewritten for 0.3.0; both READMEs' status blocks no longer say v0.1.0 and no longer imply only synthetic Windows coverage is all there is; `docs/GUI.md` no longer claims the window cannot browse history or configure an agent; the "marks have no UI clear" limitation is corrected in README, README.zh-TW, SECURITY.md and PRIVACY.md |
 
 No `screensense` process was left running after any of these.

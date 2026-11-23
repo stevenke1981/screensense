@@ -98,6 +98,13 @@ connection and settings, all with the privacy rules of 0.2.0 unchanged.
 
 ### Fixed
 
+- **The language button did nothing and the default was inverted.** Clicking the
+  globe only flipped a flag nobody read, and `--lang en` selected Traditional
+  Chinese while `--lang zh` selected English. The window now starts in Traditional
+  Chinese (or in English with `--lang en` / `language = "en"`) and the globe
+  re-renders every string immediately; the verification run asserts both
+  directions through the same function the button calls.
+
 - **`daemon start` could hang its caller on Windows.** The detached daemon
   inherited every inheritable handle of the process that started it, including a
   pipe a shell or agent had opened to read its output, so the caller never saw

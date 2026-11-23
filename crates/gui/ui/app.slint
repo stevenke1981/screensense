@@ -570,6 +570,7 @@ export component AppWindow inherits Window {
     in-out property <string> schedule-from;
     in-out property <string> schedule-to;
 
+    callback language-changed();
     callback wizard-next();
     callback wizard-back();
     callback wizard-skip();
@@ -677,7 +678,10 @@ export component AppWindow inherits Window {
                     icon: @image-url("icons/globe.svg");
                     label: root.text(Str.switch-language);
                     enabled: root.idle;
-                    clicked => { root.english = !root.english; }
+                    clicked => {
+                        root.english = !root.english;
+                        root.language-changed();
+                    }
                 }
                 IconButton {
                     y: (parent.height - self.height) / 2;
