@@ -66,8 +66,8 @@ Every foreground window is classified before anything is stored.
 4. **Title-only app** → Title only.
 5. **Title-only title** → Title only.
 6. **Browser check**, only for apps classed as browsers: the operating system
-   says the window is private → Hidden; it cannot tell → Title only (unless
-   `privacy.unknown_browser = "full"`).
+   says the window is private → Hidden; it cannot tell → Title only. There is no
+   setting that relaxes this.
 7. Otherwise → Full.
 
 App names are compared in lower case, without directory and without `.exe`.
@@ -229,7 +229,7 @@ classified under the foreground window's name and title, not its own.
 | Windows | A bounded UI Automation walk over browser controls looks for private-mode markers (400 elements, depth 10, 600 ms). | Private means Hidden; positively normal means Full; errors or incomplete evidence mean unknown. |
 | Linux / X11 | There is no signal to ask. | Always unknown. |
 
-Unknown is handled by `privacy.unknown_browser`. The default, `title_only`, means an unknown browser window is not captured. On Linux/X11 this means browser windows are title-only by default. Setting `unknown_browser = "full"` captures them; private windows are then caught only if their title says so.
+Unknown is handled by `privacy.unknown_browser`, and it has exactly one allowed value: `"title_only"`. A browser window whose private-browsing state cannot be determined is recorded by title only and never captured; on Linux/X11 private state is always unknown, so browser windows are title-only there. There is no setting that changes this. The file format used to accept `"full"`, which let a configuration file widen a built-in rule so an unknown browser became capturable; that value is now a configuration error rather than a silent no-op, because a user who wrote it believed they had changed something.
 
 The Windows private-browser probe has not been verified in real browsers. The passing Windows tests use synthetic owned-window fixtures and do not cover browser UI Automation. See [WINDOWS-VERIFICATION.md](WINDOWS-VERIFICATION.md).
 

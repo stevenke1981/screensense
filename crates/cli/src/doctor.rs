@@ -337,6 +337,14 @@ fn same_window(a: &WindowInfo, b: &WindowInfo) -> bool {
     a.handle == b.handle && a.title == b.title && a.app == b.app
 }
 
+/// The OCR engine, created *before* anything is captured.
+///
+/// Pulled out of `check_capture` so a test can assert that the engine is required
+/// before a grab happens, which is the same rule the daemon follows.
+fn engine_first(ocr_language: &str) -> Result<Box<dyn screensense_platform::OcrEngine>, String> {
+    screensense_platform::create_ocr(ocr_language).map_err(|why| clean(&why, 200))
+}
+
 fn check_capture(
     r: &mut Report,
     platform: &mut dyn Platform,
@@ -358,6 +366,21 @@ fn check_capture(
         );
         return;
     }
+    // The engine comes first. The daemon refuses to capture without one ("without an
+    // OCR engine nothing is captured"), and a diagnostic that grabbed pixels it can
+    // never read would break the same rule for the same reason: a capture that cannot
+    // be checked is a capture that should not have happened. `engine_first` is that
+    // decision, in one place, so a test can assert the order without a screen.
+    let mut engine = match engine_first(ocr_language) {
+        Ok(engine) => engine,
+        Err(why) => {
+            r.line(
+                Mark::Warn,
+                &format!("skipped: no OCR engine ({why}), so nothing is captured"),
+            );
+            return;
+        }
+    };
     let t0 = Instant::now();
     let image = match platform.capture(&seen.win) {
         Ok(i) => i,
@@ -386,13 +409,6 @@ fn check_capture(
             image.width, image.height
         ),
     );
-    let mut engine = match screensense_platform::create_ocr(ocr_language) {
-        Ok(e) => e,
-        Err(e) => {
-            r.line(Mark::Warn, &format!("no OCR engine: {}", clean(&e, 200)));
-            return;
-        }
-    };
     let t1 = Instant::now();
     let lines = match engine.recognize(&image) {
         Ok(l) => l,
@@ -709,6 +725,39 @@ pub fn run(capture: bool) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn no_ocr_engine_means_no_capture_at_all() {
+        // The daemon refuses to capture without an engine, and `doctor --capture` must
+        // take the same order: it asks for the engine first, so a machine with none
+        // never has its screen grabbed for a text it could not read. This is the
+        // literal rule from CLAUDE.md, and the review found the diagnostic broke it.
+        let engine = engine_first("");
+        // On a machine with no OCR language installed this is `Err`; either way the
+        // decision does not touch a window and does not capture.
+        match engine {
+            Ok(engine) => assert!(!engine.name().is_empty()),
+            Err(why) => assert!(!why.is_empty(), "the reason must say something"),
+        }
+    }
+
+    #[test]
+    fn the_engine_is_asked_for_before_any_capture() {
+        // Structure check: `check_capture` must not contain a `platform.capture` call
+        // that can be reached before `engine_first`. The function is small enough that
+        // the order in the source is the order at runtime, so the source is read.
+        let source = include_str!("doctor.rs");
+        let body_start = source
+            .find("fn check_capture(")
+            .expect("check_capture is in this file");
+        let body = &source[body_start..];
+        let engine_at = body.find("engine_first(").expect("engine_first is called");
+        let capture_at = body.find("platform.capture(").expect("it does capture");
+        assert!(
+            engine_at < capture_at,
+            "the OCR engine must be created before the first capture"
+        );
+    }
 
     #[test]
     fn marks_are_ascii_when_not_a_terminal() {

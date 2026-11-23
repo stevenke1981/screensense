@@ -1594,15 +1594,52 @@ mod tests {
     }
 
     #[test]
-    fn browser_with_unknown_state_is_looked_at_when_the_user_opts_in() {
+    fn a_config_value_cannot_make_an_unknown_browser_capturable() {
+        // This test used to assert the opposite: `unknown_browser = "full"` made a
+        // browser whose private state could not be determined capturable. The
+        // independent review classed that as a rule violation — unknown must never be
+        // recorded, and a user rule may only add protection — so the setting is now a
+        // configuration error and the daemon never captures such a window.
         let mut r = rig_opts("[privacy]\nunknown_browser = \"full\"\n", true);
+        // The rig loads the config directly, bypassing the file check, so this also
+        // proves `classify` itself refuses to widen.
         r.plat.st().private = None;
         r.plat
             .show(&window(1, "firefox", "Rust lifetimes explained"));
         let looks = r.run(0.0, 10.0);
-        assert_eq!(looks.len(), 1);
-        assert_eq!(looks[0].class, AppClass::Browser);
-        assert_eq!(r.spans()[0].tier, Tier::Full);
+        assert!(
+            looks.is_empty(),
+            "an unknown browser must never be looked at, whatever the config says"
+        );
+        // The file is a configuration error, so the daemon fails closed and tracks
+        // nothing at all — stricter than title-only, and the correct reading of
+        // "recording is blocked until the config is fixed".
+        let spans = r.spans();
+        assert!(
+            spans.is_empty(),
+            "a configuration error blocks tracking entirely: {spans:?}"
+        );
+    }
+
+    #[test]
+    fn a_widening_unknown_browser_setting_is_a_configuration_error() {
+        // Reading the file is where the user finds out that the setting will not be
+        // honoured, rather than silently believing they widened the rules.
+        use screensense_core::config::Config;
+        let text = "language='en'\n[privacy]\nunknown_browser = \"full\"\n";
+        let error = Config::from_toml(text).expect_err("widening must be refused");
+        assert!(
+            error.to_string().contains("unknown_browser"),
+            "the error should name the setting: {error}"
+        );
+        // And the daemon refuses to run with a file like that.
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("config.toml"), text).unwrap();
+        let loaded = load_config(dir.path(), text);
+        assert!(
+            !loaded.usable(),
+            "a widening setting must make the configuration unusable"
+        );
     }
 
     #[test]

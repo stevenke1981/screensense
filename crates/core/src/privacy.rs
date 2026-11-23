@@ -869,7 +869,6 @@ pub struct Privacy {
     hidden_path: Vec<Regex>,
     keywords: Vec<String>,
     rules: Vec<Rule>,
-    unknown_browser_full: bool,
     /// Problems with the configured pause windows. Separate from `warnings` on
     /// purpose: a mistyped time must not block recording, because blocking would
     /// also stop the privacy rules from running over stored history.
@@ -1195,15 +1194,10 @@ impl Privacy {
             }
         }
 
-        let unknown_browser_full = cfg.unknown_browser.trim().eq_ignore_ascii_case("full");
-        b.push(
-            "unknown_browser",
-            &[if unknown_browser_full {
-                "full"
-            } else {
-                "title_only"
-            }],
-        );
+        // The value no longer affects classification (an unknown browser is always
+        // title-only), so it is kept in the canonical form for a stable hash rather
+        // than being read.
+        b.push("unknown_browser", &["title_only"]);
 
         let hash = format!("{:016x}", fnv1a64(b.canon.as_bytes()));
         // A schedule only decides *when* recording happens. It is validated like
@@ -1228,7 +1222,6 @@ impl Privacy {
             hidden_path,
             keywords,
             rules,
-            unknown_browser_full,
             schedule_warnings,
             schedule,
             hash,
@@ -1297,10 +1290,11 @@ impl Privacy {
         if class == AppClass::Browser {
             match private_browsing {
                 Some(true) => return c(Tier::Hidden, TierReason::PrivateBrowsing),
-                None if !self.unknown_browser_full => {
-                    return c(Tier::TitleOnly, TierReason::UnknownBrowser)
-                }
-                _ => {}
+                // "Cannot tell" is never capturable. This is the rule the independent
+                // review found a configuration file could switch off; there is no
+                // setting for it any more.
+                None => return c(Tier::TitleOnly, TierReason::UnknownBrowser),
+                Some(false) => {}
             }
         }
         c(Tier::Full, TierReason::Allowed)
@@ -1551,7 +1545,8 @@ fn cap_chars(s: &str, max: usize) -> String {
 
 #[cfg(test)]
 mod tests {
-    use crate::config::ScheduleConfig;
+    use super::*;
+    use crate::config::{Config, ScheduleConfig};
 
     fn schedule_privacy(entries: Vec<ScheduleConfig>) -> Privacy {
         let cfg = crate::config::PrivacyConfig {
@@ -1744,7 +1739,6 @@ mod tests {
             );
         }
     }
-    use super::*;
     use crate::config::RedactRule;
     use crate::types::WordBox;
 
@@ -2126,6 +2120,9 @@ mod tests {
             class(&pv, "Code.exe", "x", None),
             (Tier::Full, TierReason::Allowed)
         );
+        // There is no setting that makes an unknown browser capturable: the value is
+        // rejected by `Config::check_privacy_widening`, and `classify` ignores it even
+        // if it reaches this far. This is the rule the review found could be widened.
         let cfg = PrivacyConfig {
             unknown_browser: "full".into(),
             ..Default::default()
@@ -2133,12 +2130,23 @@ mod tests {
         let pv = Privacy::new(&cfg, &AppsConfig::default());
         assert_eq!(
             class(&pv, "chrome", "Rust docs", None),
-            (Tier::Full, TierReason::Allowed)
+            (Tier::TitleOnly, TierReason::UnknownBrowser),
+            "a config value must never make an unknown browser capturable"
         );
         assert_eq!(
             class(&pv, "chrome", "Rust docs", Some(true)).1,
             TierReason::PrivateBrowsing
         );
+        // And the setting itself is refused when the file is read, so a user who
+        // believed they had widened the rules is told that they have not.
+        let widening = "language='en'\n[privacy]\nunknown_browser = \"full\"\n";
+        assert!(
+            Config::from_toml(widening).is_err(),
+            "a widening unknown_browser must be a configuration error"
+        );
+        let same = "language='en'\n[privacy]\nunknown_browser = \"title_only\"\n";
+        assert!(Config::from_toml(same).is_ok());
+        assert!(Config::from_toml("language='en'\n").is_ok());
     }
 
     #[test]
@@ -2761,8 +2769,10 @@ mod tests {
             ..Default::default()
         };
         assert_ne!(Privacy::new(&cfg, &AppsConfig::default()).rules_hash(), a);
+        // A widening value cannot even be parsed, so the hash test uses a rule that is
+        // allowed to differ.
         let cfg = PrivacyConfig {
-            unknown_browser: "full".into(),
+            title_only_apps: vec!["someapp.exe".into()],
             ..Default::default()
         };
         assert_ne!(Privacy::new(&cfg, &AppsConfig::default()).rules_hash(), a);

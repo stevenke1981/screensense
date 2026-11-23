@@ -125,7 +125,16 @@ pub struct PrivacyConfig {
     pub schedule: Vec<ScheduleConfig>,
     pub redact: Vec<RedactRule>,
     /// What to do with a browser window whose private-browsing state cannot be
-    /// determined: `title_only` (safe default) or `full`.
+    /// determined.
+    ///
+    /// Only `title_only` is accepted. This used to accept `"full"`, which let a
+    /// configuration file *weaken* a built-in rule: a browser reported as
+    /// "cannot tell" became capturable, so pixels and OCR text could be stored for a
+    /// window that might be in private mode. That contradicts two rules at once —
+    /// "unknown means do not record" and "user rules only add protection" — so the
+    /// value is now fixed. A file that still says `"full"` is a configuration error
+    /// (`Config::check_privacy_widening`) rather than being silently ignored, because
+    /// silently narrowing it would hide the fact that the setting did nothing.
     pub unknown_browser: String,
 }
 
@@ -364,7 +373,25 @@ impl Config {
         let mut cfg: Config =
             toml::from_str(text).map_err(|e| crate::Error::Config(e.to_string()))?;
         cfg.clamp();
+        cfg.check_privacy_widening()?;
         Ok(cfg)
+    }
+
+    /// Reject settings that would make the program record *more* than the built-in
+    /// rules allow.
+    ///
+    /// There is exactly one such setting left in the file format, and it is rejected
+    /// rather than ignored: a user who wrote `unknown_browser = "full"` believed they
+    /// had widened the rules, and a silent correction would leave them believing it.
+    /// An explicit error tells them the program will not do it and why.
+    pub fn check_privacy_widening(&self) -> crate::Result<()> {
+        let value = self.privacy.unknown_browser.trim();
+        if !value.eq_ignore_ascii_case("title_only") && !value.is_empty() {
+            return Err(crate::Error::Config(format!(
+                "privacy.unknown_browser = {value:?} is not allowed: a browser whose                  private-browsing state cannot be determined is always recorded by title                  only, never captured. Remove the setting (or set it to \"title_only\")."
+            )));
+        }
+        Ok(())
     }
 
     /// Load from `path`. A missing file yields defaults with no error.
@@ -458,7 +485,7 @@ const TEMPLATE: &str = r#"# ScreenSense configuration. Every key is optional; de
 # hidden_title_regex = ["ClientName", "payroll"]   # recorded as app name only
 # title_only_apps = ["MyGame.exe"]                  # title only, never captured
 # hidden_path_regex = ["secret-project"]            # hide matching commands and paths
-# unknown_browser = "title_only"                    # or "full"
+# unknown_browser = "title_only"   # fixed: a browser whose private state is unknown is never captured
 
 # [[privacy.redact]]
 # pattern = "ACME-\\d{6}"

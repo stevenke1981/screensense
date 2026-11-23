@@ -89,7 +89,7 @@ User additions to the built-in rules. Additive only. See
 | `sensitive_keywords` | list of strings | `[]` | Two or more distinct keywords on screen (built-in and yours together) drop the whole frame. |
 | `hidden_path_regex` | list of regexes | `[]` | Commands and paths matching these are hidden. |
 | `redact` | list of tables | `[]` | Extra redaction rules, see below. |
-| `unknown_browser` | string | `"title_only"` | What to do with a browser window whose private-browsing state cannot be determined: `"title_only"` (safe default) or `"full"`. Any value other than `full` means `title_only`. |
+| `unknown_browser` | string | `"title_only"` | Fixed. A browser whose private-browsing state cannot be determined is recorded by title only and never captured. Only `"title_only"` is accepted; any other value is a configuration error, because this setting used to let a file *weaken* a built-in rule. Remove the key. |
 
 Title, path and sensitive-text regexes are compiled case-insensitively.
 
