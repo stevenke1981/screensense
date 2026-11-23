@@ -98,6 +98,27 @@ connection and settings, all with the privacy rules of 0.2.0 unchanged.
 
 ### Fixed
 
+- **Six defects an independent acceptance review found (P1-01…06), each with a
+  regression test:**
+  - the release build's daemon could not start (`0x80070057`) because the handle
+    list was registered with a pointer into a temporary array; and the test that
+    "covered" it never checked that it spawned anything.
+  - `status` reported a stopped sensor as `running (pid 0)`.
+  - the Inno Setup script did not compile: INI-style `;` comments inside the
+    Pascal `[Code]` block. Silent uninstall no longer prompts, and a failed data
+    deletion is reported instead of claimed.
+  - the GUI's History, masked image, export and Summary read the store directly,
+    bypassing the privacy-cleanup gate; they now share one `gate::Gate`.
+  - a scheduled pause still let the shell integration store commands, and nothing
+    reported the schedule; `App::paused_now` now answers for both, and the
+    heartbeat, `status`, digest and window all say "paused by your schedule".
+  - `privacy.unknown_browser = "full"` could widen a browser with an unknown
+    private state to Full; the value is now a configuration error, and
+    `doctor --capture` asks for the OCR engine before capturing.
+  - history delete never ran (the confirmation had no branch), "load more"
+    re-read page one, the program filter missed older rows, and the export held
+    only the visible page.
+
 - **`screensense-gui --lang en --help` was rejected as an unknown argument.** The
   help and version flags were only recognised in the first position, and
   `--verify-ui` only checked the argument right after it. Options are now accepted

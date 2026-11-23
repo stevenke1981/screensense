@@ -86,45 +86,211 @@ string table, history paging/search/delete/export, the image viewer, the privacy
 editor and schedule, agent install/restore/remove, the live MCP connection and the
 theme.
 
-## Final verification (end of phase 8)
+## Independent acceptance review (2026-11-23): six P1 defects, all fixed
 
-Run on this machine, in this worktree, after the last commit:
+An independent reviewer ran a clean clone of `a931307` and returned **不可發行**
+(not releasable) with 0 P0 and 6 P1 findings. Each item below is the cause, the
+fix, and the regression test that stops it coming back. One commit per item.
+
+Several of these had been marked "done" in this file on the strength of tests
+that could not fail. That is the more important lesson, and the correction list
+below records what is now actually proven versus merely built.
+
+### P1-01 — the release daemon could not start (`0x80070057`)
+
+**Cause.** `handle_list` registered `PROC_THREAD_ATTRIBUTE_HANDLE_LIST` with a
+pointer into a **temporary array** (`&[stdin.0, stdout.0, stderr.0]`).
+`UpdateProcThreadAttribute` keeps that pointer until
+`DeleteProcThreadAttributeList`, so an optimised build reused the slot before
+`CreateProcessW` read it and the child received garbage handles. Debug builds
+happened to survive, which is why it looked like "release only".
+
+**Fix.** `AttributeList` owns `_handles: Vec<HANDLE>` and the pointer refers to
+it, so the values live exactly as long as the list.
+
+**Why the old test was green.** `detached_stdio` killed the helper *before*
+reading its status and never checked that the helper had succeeded, so a helper
+that spawned nothing still produced an "end-of-file" pass.
+
+**Test now.** Four requirements: the helper exits 0; the caller's stdout reaches
+end-of-file; the grandchild's pid was recorded; and the grandchild **wrote a line
+through the log handle it was given**. The last is what fails when the handle list
+is broken. It runs in debug and in release.
+
+**Product-level proof.** `scripts/verify-release-daemon.ps1` drives the release
+binary end to end: start with both streams piped (they must reach EOF), a live
+heartbeat, `status`, `stop`, and `status` again. Measured: start in 158 ms,
+running, stopped.
+
+**Second defect found while verifying.** After `stop`, `status` reported
+`running (pid 0)`: `daemon_alive` only looked at the heartbeat's age, so the
+daemon's own stop marker read as a live sensor. `pid == 0` now means "not
+running", and `Heartbeat::default()` uses a non-zero pid so a fixture is not
+accidentally a stop marker.
+
+### P1-02 — the Inno Setup script did not compile
+
+**Cause.** The `[Code]` section ended with INI-style `;` comment lines inside a
+Pascal `begin … end.` block. ISCC stopped with `'BEGIN' expected` (exit 2) and
+produced no installer.
+
+**Fix.** Pascal comments (`//`) in `[Code]`. While there: a **silent** uninstall
+no longer shows a `MsgBox` (nobody can answer it, so it would hang a scripted
+uninstall) and therefore keeps the data; both `DelTree` results are checked, and
+a failed deletion is reported with the paths instead of claiming success.
+
+**Test.** `scripts/verify-inno-script.ps1` compiles the script on its own with a
+minimal payload and fails unless an installer appears, printing ISCC's error
+lines. It runs before the full packaging step in CI. Verified both ways: the
+fixed script compiles (10.99 MB installer); putting one `;` back makes it exit 2
+and name the line.
+
+### P1-03 — the GUI bypassed the privacy-cleanup gate (most serious)
+
+**Cause.** `Service::snapshot` hid the history counts when the stored rules hash
+differed from the configuration's, but History, the masked image, the export and
+the Summary each queried the database directly. Rows recorded under looser rules
+could be read and exported while the overview said they were hidden. The Summary
+also read the store with an unusable configuration, and grouped only on the
+literal `hidden` tier, so an unknown tier could show an app name.
+
+**Fix.** `crates/gui/src/gate.rs`: one `Gate` that is `Open` (with the rules) or
+`Shut` (with a reason — unusable config, cleanup pending, unreadable store).
+History, the program list, the export, the image and the Summary can only obtain
+rules through it, and a shut gate returns the message instead of data. A mistyped
+*schedule* does not shut it (a pause time is not a privacy rule). The Summary now
+re-classifies every span against the current rules rather than trusting the
+stored tier.
+
+**Refresh.** A refused action clears that page's data, so a stale list cannot sit
+behind the explanation.
+
+**Tests.** Six in `gate` (including "tightening the rules shuts it until the
+cleanup runs" and "a bad schedule does not"), and a full `--verify-ui` section
+that changes the rules without purging and asserts History, the image, the export
+and the Summary are all refused — plus an unusable configuration.
+
+### P1-04 — a scheduled pause still stored shell commands
+
+**Cause.** The schedule worked only in the daemon's memory. `record`, which the
+shell integration calls after every command, asked only about
+`control.paused_until`. The heartbeat did not report the schedule either, so
+neither `status` nor the window could say why nothing was being recorded.
+
+**Fix.** `App::paused_now` is the single answer (manual pause *or* schedule).
+`Heartbeat.schedule_paused` reports it; `digest::active_pause_now` returns
+`Pause::Manual(until)` or `Pause::Scheduled`, and the block, `status` and the
+window all use it. A scheduled pause shows "Paused by your schedule" and explains
+that the user's own pause is untouched.
+
+**Test.** A window covering the whole day: `record` stores nothing, `status` names
+the schedule, `hook` carries no command; removing the schedule makes the same
+command store again. Fails on the old code.
+
+### P1-05 — a setting could widen "unknown browser" to Full
+
+**Cause.** `privacy.unknown_browser = "full"` turned a browser whose private state
+could not be determined from Title only into Full, so it could reach the pixel and
+OCR pipeline. An existing unit test *required* that behaviour.
+
+**Fix.** `classify` no longer reads the setting: an unknown browser is always
+Title only. `Config::from_toml` rejects any value other than `title_only`
+(`check_privacy_widening`) instead of ignoring it, because a user who wrote
+`"full"` believed they had changed something; the file becomes unusable and
+recording fails closed.
+
+**Related fix.** `doctor --capture` created the OCR engine *after* grabbing
+pixels, against the rule that nothing is captured without an engine. The engine
+comes first now, and a source-order test keeps it there.
+
+**Tests.** The widened classify expectation is replaced by one that asserts a
+config value cannot widen it and that the value is rejected; the daemon test that
+required capturing now asserts the opposite and that the file is unusable; the
+hash test uses an allowed rule.
+
+### P1-06 — history deletion, "load more" and export ranges
+
+Four separate defects on one path:
+
+1. **Delete never happened.** The confirmation kinds for "delete one" and "delete
+   the program" (6 and 7) had no branch in the confirm button, so confirming ran
+   a refresh. Tests called the action directly and skipped the button. The dialog
+   now has its own title, body and button text for both, and the button dispatches
+   the real callback.
+2. **"Load more" re-read page one.** The callback always passed a `None` cursor.
+   The worker now keeps the cursor of the oldest row on screen and `HistoryMore`
+   continues from it; at the end it reports an empty complete page instead of
+   starting over.
+3. **The program filter missed older rows.** It filtered *after* a `limit * 2`
+   fetch, so an old row of the chosen program was unreachable. New
+   `store::frames_page_for` puts the program in SQL before `LIMIT`.
+4. **The export held only the visible page.** It now walks every matching page
+   (capped by `MAX_EXPORT_ROWS`), and both formats state `matching` and
+   `complete`; a partial file says so.
+
+Two further problems found on the way: the export directory used
+`paths::data_dir()` regardless of the store actually in use (so `--data-dir` and a
+portable copy wrote into the user's profile), and `--verify-ui` left
+`screensense-history-*.json` in the developer's Downloads folder. The export now
+follows the active store, and the verification run pins
+`SCREENSENSE_EXPORT_DIR` to its own output directory.
+
+**Tests.** A history unit test for the SQL-side filter, and a `--verify-ui`
+section that pages 60 rows (no repeats, everything covered, no change after the
+end) and checks the export's row count against `filter.matching`.
+
+## Final verification (after the P1 fixes)
+
+Run on this machine, in this worktree, on the candidate that fixes P1-01…06:
 
 | Check | Result |
 |---|---|
 | `cargo fmt --all --check` | clean |
 | `cargo clippy --workspace --all-targets -- -D warnings` | clean |
-| `cargo test --workspace` | 103 CLI unit, 40 CLI integration, 391 core, 75 GUI, 32 platform (2 ignored, run below) |
-| language | default Traditional Chinese, `--lang en` English; the globe re-renders every string (asserted both directions in `--verify-ui`) |
-| `cargo test -p screensense-platform -- --ignored` | both native Windows fixtures pass (PrintWindow 885×205 + Windows OCR, 7 words; memory-only OCR) |
-| `cargo test -p screensense-platform --test detached_stdio` | passes; end-of-file in about 14 ms |
-| `scripts/verify-fixture.ps1` | capture 1328×439 in 55 ms, OCR 6 lines / 12 words, only the fixture's own window |
-| `scripts/verify-daemon.ps1 -Jiggle` | daemon start, heartbeat, tracking, capture, masked image, `status`, `recent`, stop, temporary data removed |
-| `screensense-gui --verify-ui` | 27 screenshots + all 16 checks listed in [GUI.md](GUI.md) |
-| `scripts/measure-performance.ps1` | see [PERFORMANCE.md](PERFORMANCE.md) |
-| `screensense-gui --verify-ui` with `SCREENSENSE_VERIFY_NETWORK=1` | the update check reaches GitHub Releases and reads the newest tag |
-| `scripts/package-portable.ps1` on the release build | ZIP of 11 entries; extracted to a new folder, the real binary reported its config and data paths inside that folder and did not create `%LOCALAPPDATA%\screensense` |
-| `docs/OPEN-ISSUES.md` | no item left open: 12 (marks) and 14 (purge logging) are closed; `screensense forgive` and the quiet purge are covered by core, CLI and GUI tests |
-| language switch | default Traditional Chinese, `--lang en` (or `language = "en"`) English, and the globe button re-renders every string; asserted in `--verify-ui` through the same function the button calls |
-| documentation audit | `docs/RELEASE-NOTES.md` rewritten for 0.3.0; both READMEs' status blocks no longer say v0.1.0 and no longer imply only synthetic Windows coverage is all there is; `docs/GUI.md` no longer claims the window cannot browse history or configure an agent; the "marks have no UI clear" limitation is corrected in README, README.zh-TW, SECURITY.md and PRIVACY.md |
+| `cargo test --workspace` | 106 CLI unit, 41 CLI integration, 391 core, 87 GUI, 32 platform (2 ignored, run separately) |
+| `cargo test -p screensense-platform -- --ignored` | both native Windows fixtures pass |
+| `cargo test -p screensense-platform --test detached_stdio` | passes in **debug and release**, and proves the helper succeeded and the grandchild wrote through its inherited handle |
+| `cargo build --workspace --release` | succeeds |
+| `scripts/verify-release-daemon.ps1` on the release build | start 158 ms, both pipes EOF, heartbeat, `stop`, then not running |
+| `screensense-gui --verify-ui` (release build) | 27 screenshots, all checks pass, no file written outside the output directory |
+| `scripts/verify-inno-script.ps1` on the release build | ISCC exit 0, 10.99 MB installer produced |
+| language | default Traditional Chinese, `--lang en` English; the globe re-renders every string |
 
-No `screensense` process was left running after any of these.
+### Correction to earlier entries in this file
 
-### What is still unverified
+These were marked as passing before the review and are corrected here:
 
-These are stated plainly because the project's own rule is that unknown means "do
-not claim it":
+- **"`detached_stdio` passes"** was true but meaningless: it never checked that
+  the helper spawned anything. It does now, and it fails on the reviewed code.
+- **"The Inno script compiles in CI"** had no candidate run behind it, and the
+  script did not compile at all. It is now checked on its own by
+  `verify-inno-script.ps1`.
+- **"Phase 3 done: delete and export"** overstated it — the buttons were not
+  wired, paging repeated page one and the export held one page. All four are
+  fixed and tested.
+- **"Phase 5 done: privacy"** was wrong for three separate reasons (the GUI gate,
+  the scheduled pause and the unknown-browser setting). All three are fixed.
+- **"Phase 7 done: installer"** was wrong: it could not compile.
+- **Test totals** said 75 GUI tests; they were 79. They are 87 now.
+- **"No portable ZIP was produced"** contradicted the phase 8 entry; a ZIP is
+  produced and was verified by extraction.
+
+### What is still unverified after these fixes
 
 - Capture and OCR in real applications (Chrome, Edge, VS Code, Windows Terminal,
-  UWP apps), with covered or minimised windows, at other DPI scales, and on 4K.
-  Everything measured here used a window the test itself created.
+  UWP), covered or minimised windows, other DPI scales and 4K. Everything
+  measured used a window the test itself created.
 - The browser private-mode UI Automation probe against a real browser.
-- Toast notifications, PowerShell hook execution in a live profile, and a live
-  agent session.
-- The Inno installer's new uninstall question: the script compiles in CI and the
-  logic is straightforward, but it was not clicked through on this machine.
-- The portable mechanism is tested through `paths::portable_root`, but no portable
-  ZIP was produced.
+- Toast notifications, PowerShell hooks installed in a live profile, a live agent
+  session.
+- The installer's uninstall question clicked through by hand (it compiles, and
+  the silent path is written not to prompt, but neither was run on a machine with
+  real data).
+- High DPI across physical monitors, a screen reader, and idle performance beyond
+  the numbers in PERFORMANCE.md.
+- **No CI run exists for any commit in this branch.** The reviewer's `actions/runs`
+  query for the candidate SHA returned zero runs, so nothing here is backed by a
+  green CI run; the evidence is local execution only.
 
 ## Decisions the user has to make
 
