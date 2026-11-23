@@ -8,7 +8,7 @@
 use std::cell::Cell;
 use std::fs::File;
 use std::io;
-use std::mem::{size_of, size_of_val};
+use std::mem::size_of;
 use std::os::windows::io::AsRawHandle;
 use std::path::Path;
 
@@ -131,6 +131,16 @@ struct AttributeList {
     /// Buffer sized by the first `InitializeProcThreadAttributeList` call; it must
     /// stay put, since the list header points into it.
     _buffer: Vec<u8>,
+    /// The handle values named by `PROC_THREAD_ATTRIBUTE_HANDLE_LIST`.
+    ///
+    /// `UpdateProcThreadAttribute` stores this *pointer* and keeps reading the
+    /// array until `DeleteProcThreadAttributeList`, so the values must live in the
+    /// list rather than in a temporary that dies at the end of the call. Passing a
+    /// temporary is what made the release build fail with `0x80070057`
+    /// (`ERROR_INVALID_PARAMETER`): the optimised build reused that stack slot
+    /// before `CreateProcessW` ran, so the child was handed garbage handles. See
+    /// the Win32 contract for `UpdateProcThreadAttribute`.
+    _handles: Vec<HANDLE>,
     list: LPPROC_THREAD_ATTRIBUTE_LIST,
 }
 
@@ -152,6 +162,8 @@ impl Drop for AttributeList {
 /// EOF that never came. This list restricts inheritance to the three standard
 /// handles.
 fn handle_list(handles: &[HANDLE]) -> io::Result<AttributeList> {
+    // Own the values: the attribute keeps this pointer until the list is deleted.
+    let owned: Vec<HANDLE> = handles.to_vec();
     let mut size = 0usize;
     // SAFETY: a size query with no buffer; it fails with ERROR_INSUFFICIENT_BUFFER
     // and writes the required size, which is the documented contract.
@@ -174,17 +186,19 @@ fn handle_list(handles: &[HANDLE]) -> io::Result<AttributeList> {
         .map_err(|e| io::Error::other(e.to_string()))?;
     let list_guard = AttributeList {
         _buffer: buffer,
+        _handles: owned,
         list,
     };
     list = list_guard.list;
-    // SAFETY: `handles` outlives the call; the attribute copies the values.
+    // SAFETY: the pointer is into `list_guard._handles`, which lives as long as the
+    // attribute list it is registered on (both are dropped together).
     unsafe {
         UpdateProcThreadAttribute(
             list,
             0,
             PROC_THREAD_ATTRIBUTE_HANDLE_LIST as usize,
-            Some(handles.as_ptr().cast()),
-            size_of_val(handles),
+            Some(list_guard._handles.as_ptr().cast()),
+            std::mem::size_of_val(list_guard._handles.as_slice()),
             None,
             None,
         )

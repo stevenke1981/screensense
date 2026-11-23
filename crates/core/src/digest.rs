@@ -48,6 +48,12 @@ pub const HEARTBEAT_STALE_S: f64 = 20.0;
 pub fn daemon_alive(hb: Option<&Heartbeat>, now: Ts) -> bool {
     match hb {
         Some(h) => {
+            // A zero pid is the daemon's own "I have stopped" marker, written before it
+            // exits so the CLI does not have to wait for the heartbeat to age. Reading
+            // it as "running" made `status` claim a stopped sensor was alive.
+            if h.pid == 0 {
+                return false;
+            }
             let age = now - h.ts;
             age.is_finite() && (-HEARTBEAT_STALE_S..=HEARTBEAT_STALE_S).contains(&age)
         }
@@ -2516,6 +2522,7 @@ mod tests {
     fn daemon_alive_window() {
         let hb = |ts: f64| Heartbeat {
             ts,
+            pid: 4242,
             ..Default::default()
         };
         assert!(!daemon_alive(None, NOW));
@@ -2528,6 +2535,16 @@ mod tests {
             "a heartbeat from the future is not a live one"
         );
         assert!(!daemon_alive(Some(&hb(f64::NAN)), NOW));
+        // The daemon's own stop marker is not a live heartbeat, however recent.
+        let stopped = Heartbeat {
+            ts: NOW,
+            pid: 0,
+            ..Default::default()
+        };
+        assert!(
+            !daemon_alive(Some(&stopped), NOW),
+            "a zero-pid stop marker must read as not running"
+        );
     }
 
     #[test]

@@ -222,7 +222,12 @@ pub struct Current {
 }
 
 /// Daemon liveness and status, written to the `meta` table every few seconds.
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+///
+/// `pid == 0` is the daemon's own "I have stopped" marker: it writes one final
+/// heartbeat with pid 0 before it exits, so a reader does not have to wait for the
+/// heartbeat to age. `Default` therefore uses a pid that is *not* zero, so a test
+/// that builds a heartbeat with `..Default::default()` means "a live daemon".
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Heartbeat {
     pub ts: Ts,
     pub pid: u32,
@@ -239,6 +244,25 @@ pub struct Heartbeat {
     /// Human-readable problems (config errors, missing OCR…), shown by `status`.
     #[serde(default)]
     pub notes: Vec<String>,
+}
+
+impl Default for Heartbeat {
+    fn default() -> Self {
+        Heartbeat {
+            ts: 0.0,
+            // Not 0: 0 means "the daemon has stopped". A default heartbeat describes a
+            // live one, which is what the fixtures want when they only set some fields.
+            pid: 4242,
+            version: String::new(),
+            platform: String::new(),
+            ocr: String::new(),
+            can_capture: false,
+            idle_since: None,
+            paused_until: None,
+            current: None,
+            notes: Vec::new(),
+        }
+    }
 }
 
 /// Requests from the CLI to the daemon, stored in the `meta` table.
