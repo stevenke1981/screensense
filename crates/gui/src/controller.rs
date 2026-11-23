@@ -31,6 +31,13 @@ pub struct Extra {
     /// The rows currently on screen, with their stored ids, so a click maps to a
     /// record even after the list has been rebuilt.
     pub shown: Vec<(i64, String)>,
+    /// Where the next page starts: the `(ts, id)` of the last row the user has seen.
+    ///
+    /// "Load more" must continue below the *oldest row on screen*, not from the top.
+    /// The window cannot tell the worker this itself (it does not know the cursor), so
+    /// the worker keeps it here and the action asks for "the next page of what is on
+    /// screen".
+    pub cursor: Option<(f64, i64)>,
 }
 
 impl Extra {
@@ -78,6 +85,16 @@ impl Extra {
                 .iter()
                 .map(|entry| (entry.frame_id, entry.app.clone())),
         );
+        // The cursor moves to the end of the page just added, so the next "load more"
+        // asks for what comes *after* it. `None` means the list is complete.
+        self.cursor = page.next;
+    }
+
+    /// Forget what is on screen and start over from the newest row.
+    pub fn restart(&mut self) {
+        self.shown.clear();
+        self.cursor = None;
+        self.selected_row = -1;
     }
 }
 

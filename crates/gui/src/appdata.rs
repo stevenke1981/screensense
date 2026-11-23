@@ -826,15 +826,28 @@ pub fn today_start() -> f64 {
         .unwrap_or_else(|| screensense_core::now() - 86_400.0)
 }
 
-/// Where exported history is written: the user's downloads folder when it
-/// exists, else the data directory. Never a directory the user did not choose.
-pub fn export_dir() -> PathBuf {
+/// Where exported history is written: the user's downloads folder when it exists,
+/// else the **active** data directory.
+///
+/// `data_dir` is passed in rather than looked up, because the window can be pointed at
+/// a different store (`--data-dir`, the verification run, a portable copy). Writing to
+/// `paths::data_dir()` regardless would put an export in the user's profile while the
+/// window was showing someone else's data.
+pub fn export_dir(data_dir: &std::path::Path) -> PathBuf {
+    // The verification run exports into its own directory. Without this the run would
+    // leave `screensense-history-*.json` in the developer's Downloads folder, which is
+    // both surprising and outside what an isolated check should touch.
+    if let Some(dir) = std::env::var_os("SCREENSENSE_EXPORT_DIR") {
+        if !dir.is_empty() {
+            return PathBuf::from(dir);
+        }
+    }
     let home = paths::home_dir();
     let downloads = home.join("Downloads");
     if downloads.is_dir() {
         downloads
     } else {
-        paths::data_dir()
+        data_dir.to_path_buf()
     }
 }
 

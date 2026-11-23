@@ -475,6 +475,8 @@ fn exercise(ui: &AppWindow, service: &mut Service, output: &Path) -> Result<()> 
                 crate::history::Format::Markdown,
                 "",
                 crate::history::Range::Day,
+                0,
+                true,
             );
             let path = crate::history::export_path(
                 &dir,
@@ -866,6 +868,171 @@ hidden_apps = [\"bank.exe\"]
         }
     }
 
+    // History: "load more" must continue below the oldest row on screen, and an
+    // export must contain every matching row (or say that it does not). Both were
+    // broken in the reviewed build: the button passed a `None` cursor, so page two was
+    // page one again, and the export wrote only the page that was on screen.
+    {
+        use screensense_core::types::NewFrame;
+        let now = screensense_core::now();
+        // 60 rows of one program, so a 50-row page is not the whole history.
+        let mut ids = Vec::new();
+        for i in 0..60 {
+            let id = service.store.frame_insert(&NewFrame {
+                ts: now - f64::from(i) * 2.0,
+                app: "pager.exe".into(),
+                title: format!("fixture row {i}"),
+                text: format!("synthetic pager text {i}"),
+                reason: "first".into(),
+                ..Default::default()
+            })?;
+            ids.push(id);
+        }
+        // Spans for a non-empty summary are added later; the pager rows are enough
+        // here.
+        let _ = &ids;
+        {
+            let config = std::fs::read_to_string(&service.config_path).unwrap_or_default();
+            if config.contains("hidden_apps") {
+                std::fs::write(
+                    &service.config_path,
+                    "language='en'\n[capture]\nenabled=false\n",
+                )?;
+                service.read_draft()?;
+                let loaded = screensense_core::config::Config::load(&service.config_path);
+                let privacy = screensense_core::privacy::Privacy::new(
+                    &loaded.config.privacy,
+                    &loaded.config.apps,
+                );
+                screensense_core::purge::purge_if_rules_changed(&service.store, &privacy)?;
+            }
+        }
+        let mut pager = CtlExtra::default();
+        let query = crate::history::Query {
+            range: crate::history::Range::Day,
+            limit: 50,
+            ..Default::default()
+        };
+        let reply = perform(
+            service,
+            &mut pager,
+            Action::History(Box::new(query.clone())),
+            980,
+        );
+        apply_reply(ui, 980, reply, Lang::En);
+        let first_page = ui.get_history_frame_ids().row_count();
+        if first_page == 0 {
+            bail!("the pager fixture is not visible");
+        }
+        if first_page > 50 {
+            bail!("the first page ignored the 50-row limit: {first_page}");
+        }
+        let first_ids: Vec<i32> = {
+            use slint::Model;
+            (0..first_page)
+                .filter_map(|i| ui.get_history_frame_ids().row_data(i))
+                .collect()
+        };
+
+        // Load more: the second page must be *new* rows, not the first page again.
+        let reply = perform(
+            service,
+            &mut pager,
+            Action::HistoryMore(Box::new(query.clone())),
+            981,
+        );
+        apply_reply(ui, 981, reply, Lang::En);
+        let after = ui.get_history_frame_ids().row_count();
+        if after <= first_page {
+            bail!("load more added no rows ({first_page} -> {after})");
+        }
+        let second_ids: Vec<i32> = {
+            use slint::Model;
+            (first_page..after)
+                .filter_map(|i| ui.get_history_frame_ids().row_data(i))
+                .collect()
+        };
+        if second_ids.iter().any(|id| first_ids.contains(id)) {
+            bail!("load more repeated rows from the first page");
+        }
+
+        // The pages together must hold every row that matched, exactly once. (The page
+        // size is an upper bound: the reader fetches extra rows to allow for rows the
+        // current rules hide, so a page may be short or the last one full.)
+        let mut all_ids: Vec<i32> = first_ids
+            .iter()
+            .copied()
+            .chain(second_ids.iter().copied())
+            .collect();
+        let total_rows = all_ids.len();
+        all_ids.sort_unstable();
+        all_ids.dedup();
+        if all_ids.len() != total_rows {
+            bail!(
+                "the two pages overlapped: {total_rows} rows, {} distinct",
+                all_ids.len()
+            );
+        }
+        // 60 pager rows plus whatever earlier checks left behind; what matters is that
+        // nothing repeated and the walk reached the end.
+        if total_rows < 60 {
+            bail!("the pager walk reached only {total_rows} rows, expected at least the 60 fixture rows");
+        }
+
+        // When everything is on screen, one more "load more" must not re-read page one.
+        let before_last = ui.get_history_frame_ids().row_count();
+        let reply = perform(
+            service,
+            &mut pager,
+            Action::HistoryMore(Box::new(query.clone())),
+            982,
+        );
+        apply_reply(ui, 982, reply, Lang::En);
+        if ui.get_history_frame_ids().row_count() != before_last {
+            bail!("load more changed the list after the history had ended");
+        }
+
+        // The export contains every matching row, not just the first page.
+        let reply = perform(
+            service,
+            &mut pager,
+            Action::Export(Box::new(query.clone()), crate::history::Format::Json),
+            983,
+        );
+        let export_ok = reply.success;
+        let export_message = reply.message.clone();
+        let exported = reply
+            .extra
+            .as_ref()
+            .and_then(|extra| extra.export_path.clone());
+        apply_reply(ui, 983, reply, Lang::En);
+        if !export_ok {
+            bail!("the export failed: {export_message}");
+        }
+        let path = exported.ok_or_else(|| anyhow::anyhow!("the export reported no path"))?;
+        let text = std::fs::read_to_string(&path)?;
+        let value: serde_json::Value = serde_json::from_str(&text)
+            .map_err(|e| anyhow::anyhow!("the export at {path} is not JSON ({e}): {text:.200}"))?;
+        let rows = value["rows"].as_array().map(|a| a.len()).unwrap_or(0);
+        let matching = value["filter"]["matching"].as_u64().unwrap_or(0);
+        let complete = value["filter"]["complete"].as_bool().unwrap_or(false);
+        if matching as usize > first_page && rows == first_page {
+            bail!("the export wrote only the on-screen page ({rows} of {matching} matching rows)");
+        }
+        if !complete && rows == 0 {
+            bail!("the export is empty but says it is incomplete");
+        }
+        if matching > 0 && (rows as u64) < matching.min(60) {
+            bail!("the export wrote {rows} rows but {matching} match the filter");
+        }
+        let _ = std::fs::remove_file(&path);
+
+        // Clean up so later checks start from a small store.
+        for id in ids {
+            service.store.frame_delete(id)?;
+        }
+    }
+
     // The privacy gate: with a cleanup pending, *every* read of stored history must be
     // refused, not just the overview's counts. The independent review found History,
     // the export, the masked image and the Summary each querying the database directly.
@@ -1184,6 +1351,10 @@ pub fn run(output: &Path, native: bool) -> Result<()> {
     // Only a brand-new directory can be used. Never open an existing user store.
     fs::create_dir(output)?;
     let output = output.canonicalize()?;
+    // Exports go into this directory, not the developer's Downloads folder.
+    let exports = output.join("exports");
+    fs::create_dir_all(&exports)?;
+    std::env::set_var("SCREENSENSE_EXPORT_DIR", &exports);
     let mut service = Service::open(output.join("data"), output.join("config.toml"))?;
     fs::write(
         &service.config_path,

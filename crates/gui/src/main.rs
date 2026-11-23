@@ -127,6 +127,7 @@ struct ExtraReply {
     summary: Option<appdata::Summary>,
     /// `Some(None)` means "asked, nothing stored"; `None` means "not asked".
     image: Option<Option<String>>,
+    export_path: Option<String>,
     marks: Option<u64>,
     cleared: Option<u64>,
 }
@@ -781,19 +782,44 @@ fn perform(service: &mut Service, extra: &mut Extra, action: Action, id: u64) ->
                 None => Err(anyhow::anyhow!("unknown tool")),
             }
         }
-        Action::History(query) => history_page(service, &query).map(|page| {
-            extra.remember(&page, false);
-            out.history = Some((page, false));
-            out.history_apps = history_apps(service).ok();
-            ""
-        }),
-        Action::HistoryMore(query) => history_page(service, &query).map(|page| {
-            extra.remember(&page, true);
-            out.history = Some((page, true));
-            ""
-        }),
+        Action::History(query) => {
+            // A fresh query starts from the top, so any old cursor is dropped.
+            extra.restart();
+            history_page(service, &query).map(|page| {
+                extra.remember(&page, false);
+                out.history = Some((page, false));
+                out.history_apps = history_apps(service).ok();
+                ""
+            })
+        }
+        Action::HistoryMore(mut query) => {
+            // Continue below the oldest row on screen. The window cannot know the
+            // cursor, so it comes from what the worker last put there.
+            query.before = extra.cursor;
+            if query.before.is_none() && !extra.shown.is_empty() {
+                // Nothing more to fetch. Reporting an empty "complete" page is
+                // correct, and it must not re-read page one (which is what passing
+                // `None` used to do).
+                out.history = Some((
+                    history::Page {
+                        complete: true,
+                        ..Default::default()
+                    },
+                    true,
+                ));
+                Ok("")
+            } else {
+                history_page(service, &query).map(|page| {
+                    extra.remember(&page, true);
+                    out.history = Some((page, true));
+                    ""
+                })
+            }
+        }
         Action::Export(query, format) => export_history(service, &query, format).map(|path| {
-            out.agent_notes = Some(path);
+            // The written path is reported back so the window can name the file and a
+            // test can read exactly what was written.
+            out.export_path = Some(path);
             ""
         }),
         Action::RulePreview(edits, sample) => {
@@ -896,12 +922,55 @@ fn export_history(
     query: &history::Query,
     format: Format,
 ) -> anyhow::Result<String> {
-    let page = history_page(service, query)?;
-    let text = history::export(&page.entries, format, &query.app, query.range);
-    let dir = appdata::export_dir();
+    let (all, total, complete) = collect_export(service, query)?;
+    let text = history::export(&all, format, &query.app, query.range, total, complete);
+    let dir = match service.store.data_dir() {
+        Some(dir) => appdata::export_dir(dir),
+        None => screensense_core::paths::data_dir(),
+    };
     let path = history::export_path(&dir, format, chrono::Local::now());
     std::fs::write(&path, text).with_context(|| format!("cannot write {}", path.display()))?;
     Ok(path.display().to_string())
+}
+
+/// The most rows one export will read. A history export of a huge store must not
+/// exhaust memory, and a file that stops at the cap says so.
+const MAX_EXPORT_ROWS: usize = 20_000;
+
+/// Read every row matching `query`, page by page.
+///
+/// A history export that silently stopped at the page on screen would be worse than no
+/// file: the reader would believe those were all the matching moments. The walk is
+/// capped by [`MAX_EXPORT_ROWS`] so a huge store cannot exhaust memory, and the caller
+/// says so in the file when the cap was hit.
+fn collect_export(
+    service: &Service,
+    query: &history::Query,
+) -> anyhow::Result<(Vec<history::Entry>, u64, bool)> {
+    let mut all: Vec<history::Entry> = Vec::new();
+    let mut before = None;
+    // Each `break` carries the total and whether the walk was complete, so there is no
+    // placeholder value that is never read.
+    let (total, complete) = loop {
+        let mut page_query = query.clone();
+        page_query.before = before;
+        page_query.limit = 200;
+        let page = history_page(service, &page_query)?;
+        // Every page reports the same total for the same filter.
+        let total = page.total;
+        // Take the page first: a short history is one page that is already complete,
+        // and breaking before this line would export nothing at all.
+        all.extend(page.entries);
+        if page.complete || page.next.is_none() {
+            // Nothing more to ask for; what we have is what the store can give.
+            break (total, true);
+        }
+        before = page.next;
+        if all.len() >= MAX_EXPORT_ROWS {
+            break (total, false);
+        }
+    };
+    Ok((all, total, complete))
 }
 
 /// Apply privacy edits through the same validated, atomic path the settings page

@@ -161,15 +161,24 @@ pub fn page(store: &Store, privacy: &Privacy, now: f64, query: &Query) -> Result
     // Fetch a few extra rows: some will be filtered out by the privacy re-check.
     let fetch = limit.saturating_mul(2).clamp(limit, 1000);
     let mut rows = if query.search.trim().is_empty() {
-        frames_between(store, since, query.before, fetch)?
+        // The program filter is applied by SQL, before the limit, so an older
+        // matching row is reachable rather than hidden behind newer rows of other
+        // programs.
+        frames_between(store, since, query.before, fetch, &query.app)?
     } else {
-        store
+        let hits = store
             .frames_search(&query.search, since, fetch)
-            .map(|hits| hits.into_iter().map(|h| h.frame).collect::<Vec<_>>())?
+            .map(|hits| hits.into_iter().map(|h| h.frame).collect::<Vec<_>>())?;
+        // The search path comes from FTS and cannot take the program in SQL, so it is
+        // filtered here — and the fetch above is widened to compensate.
+        if query.app.is_empty() {
+            hits
+        } else {
+            hits.into_iter()
+                .filter(|f| f.app.eq_ignore_ascii_case(&query.app))
+                .collect()
+        }
     };
-    if !query.app.is_empty() {
-        rows.retain(|f| f.app.eq_ignore_ascii_case(&query.app));
-    }
     // The search path cannot be paged in SQL (its ordering comes from FTS), so the
     // cursor is applied here. `frames_page_filtered` already did it in SQL.
     if query.search.trim().is_empty() {
@@ -211,10 +220,12 @@ fn frames_between(
     since: f64,
     before: Option<(f64, i64)>,
     limit: usize,
+    app: &str,
 ) -> Result<Vec<Frame>> {
-    // The store's own pager is by id; the window needs time order. One query with
-    // the cursor in it keeps the SQL simple and the index usable.
-    Ok(store.frames_page_filtered(since, before, limit)?)
+    // One query with the cursor and the program in it keeps the SQL simple and the
+    // index usable, and makes the filter part of the ordering rather than a
+    // post-processing step.
+    Ok(store.frames_page_for(since, before, limit, app)?)
 }
 
 /// Would the current rules show this row?
@@ -362,12 +373,31 @@ impl Format {
 
 /// Render `entries` as JSON or Markdown. The Markdown is meant to be read (and
 /// pasted into a bug report), so it says what was filtered out.
-pub fn export(entries: &[Entry], format: Format, app: &str, range: Range) -> String {
+/// Render an export.
+///
+/// `total` is how many rows match the filter in the store, and `complete` says whether
+/// `entries` is all of them. The export states both, because a file that silently
+/// contained only the first page of a long history is worse than no file: the reader
+/// would believe those were all the moments that matched.
+pub fn export(
+    entries: &[Entry],
+    format: Format,
+    app: &str,
+    range: Range,
+    total: u64,
+    complete: bool,
+) -> String {
     match format {
         Format::Json => serde_json::to_string_pretty(&serde_json::json!({
             "generated_by": format!("ScreenSense {}", screensense_core::VERSION),
             "note": "Masked text only: secrets, e-mail addresses and similar values were removed before storage.",
-            "filter": {"app": app, "range": range.as_str(), "rows": entries.len()},
+            "filter": {
+                "app": app,
+                "range": range.as_str(),
+                "rows": entries.len(),
+                "matching": total,
+                "complete": complete,
+            },
             "rows": entries,
         }))
         .unwrap_or_else(|_| "{}".into()),
@@ -578,6 +608,48 @@ mod tests {
     }
 
     #[test]
+    fn a_program_filter_reaches_old_rows_not_just_the_newest_page() {
+        // The review found the filter applied *after* the limit, so a page was drawn
+        // from the newest rows and then narrowed: an older row of the filtered program
+        // could never be reached. With the filter in SQL, page one of one program is
+        // that program's newest row, whatever other programs did in between.
+        let store = Store::open_in_memory().unwrap();
+        for i in 0..40 {
+            store
+                .frame_insert(&NewFrame {
+                    ts: NOW - f64::from(i),
+                    app: "chrome.exe".into(),
+                    title: format!("noise {i}"),
+                    text: "unrelated".into(),
+                    ..Default::default()
+                })
+                .unwrap();
+        }
+        // One old row of the program the user cares about.
+        store
+            .frame_insert(&NewFrame {
+                ts: NOW - 100.0,
+                app: "code.exe".into(),
+                title: "old but wanted".into(),
+                text: "the row the user is looking for".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        // A limit far below the number of distractors.
+        let found = page(
+            &store,
+            &privacy(),
+            NOW,
+            &Query::new().with_app("code.exe").with_limit(5),
+        )
+        .unwrap();
+        assert_eq!(found.entries.len(), 1, "{:?}", found.entries);
+        assert_eq!(found.entries[0].title, "old but wanted");
+        // And the count agrees with what the list shows.
+        assert_eq!(found.total, 1);
+    }
+
+    #[test]
     fn the_app_filter_selects_one_program() {
         let store = store_with(&[
             ("code.exe", "a", "x", NOW - 1.0),
@@ -768,7 +840,7 @@ mod tests {
     fn json_export_has_the_rows_and_no_raw_field() {
         let store = store_with(&[("code.exe", "main.rs", "fn main()", NOW)]);
         let shown = page(&store, &privacy(), NOW, &Query::new()).unwrap();
-        let json = export(&shown.entries, Format::Json, "", Range::Day);
+        let json = export(&shown.entries, Format::Json, "", Range::Day, 1, true);
         let value: serde_json::Value = serde_json::from_str(&json).unwrap();
         assert_eq!(value["rows"].as_array().unwrap().len(), 1);
         assert_eq!(value["filter"]["rows"], 1);
@@ -780,10 +852,21 @@ mod tests {
     fn markdown_export_is_readable_and_says_what_was_filtered() {
         let store = store_with(&[("code.exe", "main.rs", "fn main()", NOW)]);
         let shown = page(&store, &privacy(), NOW, &Query::new()).unwrap();
-        let md = export(&shown.entries, Format::Markdown, "code.exe", Range::Week);
+        let md = export(
+            &shown.entries,
+            Format::Markdown,
+            "code.exe",
+            Range::Week,
+            1,
+            true,
+        );
         assert!(md.starts_with("# ScreenSense history"));
         assert!(md.contains("Only masked text is included"));
         assert!(md.contains("Filter: code.exe · week · 1 rows"));
+        assert!(
+            !md.contains("not the whole history"),
+            "a complete export must not warn that it is partial"
+        );
         assert!(md.contains("## "));
         assert!(md.contains("> fn main()"));
     }

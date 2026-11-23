@@ -1374,22 +1374,44 @@ impl Store {
         before: Option<(Ts, i64)>,
         limit: usize,
     ) -> crate::Result<Vec<Frame>> {
-        match before {
-            Some((ts, id)) => self.query_vec(
-                &format!(
-                    "SELECT {FRAME_COLS} FROM frames WHERE ts >= ?1 AND (ts < ?2 OR (ts = ?2 AND id < ?3))                      ORDER BY ts DESC, id DESC LIMIT ?4"
-                ),
-                params![since, ts, id, lim(limit)],
-                frame_row,
-            ),
-            None => self.query_vec(
-                &format!(
-                    "SELECT {FRAME_COLS} FROM frames WHERE ts >= ?1 ORDER BY ts DESC, id DESC LIMIT ?2"
-                ),
-                params![since, lim(limit)],
-                frame_row,
-            ),
+        self.frames_page_for(since, before, limit, "")
+    }
+
+    /// Frames newer than `since`, newest first, older than the `before` cursor, for
+    /// one program (empty `app` = every program).
+    ///
+    /// The program is filtered **in SQL**, before the limit. Filtering after the
+    /// limit meant a page could be drawn from the newest 50 rows and then narrowed to
+    /// one program, so an older matching row was never reachable however far the user
+    /// scrolled — the independent review found exactly that.
+    pub fn frames_page_for(
+        &self,
+        since: Ts,
+        before: Option<(Ts, i64)>,
+        limit: usize,
+        app: &str,
+    ) -> crate::Result<Vec<Frame>> {
+        let mut args: Vec<Value> = vec![Value::Real(since)];
+        let mut sql = format!("SELECT {FRAME_COLS} FROM frames WHERE ts >= ?1");
+        if !app.is_empty() {
+            args.push(Value::Text(app.to_string()));
+            sql.push_str(&format!(" AND lower(app) = lower(?{})", args.len()));
         }
+        if let Some((ts, id)) = before {
+            args.push(Value::Real(ts));
+            let ts_at = args.len();
+            args.push(Value::Integer(id));
+            let id_at = args.len();
+            sql.push_str(&format!(
+                " AND (ts < ?{ts_at} OR (ts = ?{ts_at} AND id < ?{id_at}))"
+            ));
+        }
+        sql.push_str(" ORDER BY ts DESC, id DESC LIMIT ?");
+        args.push(Value::Integer(lim(limit)));
+        sql.push_str(&args.len().to_string());
+        let mut st = self.conn.prepare_cached(&sql)?;
+        let rows = st.query_map(params_from_iter(args.iter()), frame_row)?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
     /// How many frames match the window's filter, at most `cap` (a COUNT over a
