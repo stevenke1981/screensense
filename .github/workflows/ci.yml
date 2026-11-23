@@ -322,6 +322,14 @@ jobs:
           retention-days: 7
           if-no-files-found: error
 
+      # Judged on its own, so a syntax error in the `[Code]` section is reported as
+      # exactly that rather than as a failure deep inside the packaging script. The
+      # review found this script could not compile at all while the roadmap claimed it
+      # did.
+      - name: Inno Setup script compiles
+        shell: pwsh
+        run: ./scripts/verify-inno-script.ps1 -BinaryDir 'target/installer/x86_64-pc-windows-msvc/release' -InnoCompiler 'C:/Program Files (x86)/Inno Setup 6/ISCC.exe'
+
       - name: Compile the Inno Setup installer and separate fixture installers
         shell: pwsh
         run: |

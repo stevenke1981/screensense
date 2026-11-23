@@ -105,17 +105,29 @@ begin
   Result := ExpandConstant('{appdata}\screensense');
 end;
 
-// Uninstall asks what to do with the recorded history. The default keeps it, so
-// an uninstall followed by a reinstall does not silently lose data, and the erase
-// choice names exactly what it removes.
+// Uninstall asks what to do with the recorded history. Three rules:
+//
+//  * A silent uninstall never shows a message box: it would block, and a caller that
+//    asked for silence cannot answer it. Silent means keep (the safe default), and
+//    the erase can still be requested explicitly.
+//  * The default is to keep, so an uninstall followed by a reinstall does not
+//    silently lose data.
+//  * If deletion was chosen and a removal fails, say so and leave the folder: a
+//    silent "success" that left the history on disk would be worse than an error.
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
   Erase: Integer;
+  Failures: String;
 begin
   if CurUninstallStep <> usPostUninstall then
     exit;
   if not DirExists(HistoryDir) and not DirExists(ConfigDir) then
     exit;
+
+  if UninstallSilent then
+    // No question is possible; keep the data.
+    exit;
+
   Erase := MsgBox(
     'Keep your ScreenSense history, configuration and logs?' + #13#10 + #13#10 +
     'Yes  - keep them (default). A later install will use them again.' + #13#10 +
@@ -124,21 +136,34 @@ begin
     'Either way the programs and shortcuts are removed. Deletion is not a' + #13#10 +
     'forensic erase: backups and storage media are not covered.',
     mbConfirmation, MB_YESNO or MB_DEFBUTTON1);
-  if Erase = IDNO then
-  begin
-    DelTree(HistoryDir, True, True, True);
-    DelTree(ConfigDir, True, True, True);
-  end;
+  if Erase <> IDNO then
+    exit;
+
+  Failures := '';
+  // DelTree returns False when anything could not be removed (a locked file, a
+  // permission problem). Report it instead of claiming the data is gone.
+  if DirExists(HistoryDir) and (not DelTree(HistoryDir, True, True, True)) then
+    Failures := Failures + HistoryDir + #13#10;
+  if DirExists(ConfigDir) and (not DelTree(ConfigDir, True, True, True)) then
+    Failures := Failures + ConfigDir + #13#10;
+  if Failures <> '' then
+    MsgBox('Some ScreenSense data could not be deleted:' + #13#10 + #13#10 +
+      Failures + #13#10 +
+      'Close any program that is using it (a running sensor or a terminal in that' + #13#10 +
+      'folder), then delete the folder by hand.',
+      mbError, MB_OK);
 end;
 
-; What setup manages, exactly:
-;  - program files under {app}, shortcuts, and Inno's standard per-user
-;    uninstall registration;
-;  - one optional HKCU Run value (ScreenSenseGui), only if the "startgui" task
-;    is chosen; it launches the GUI with --minimized (tray only) and is removed
-;    on uninstall;
-;  - an optional post-install launch of the GUI (skipped when silent).
-; Never managed: PATH, shell profiles, services, a recording daemon or its
-; autostart, MCP configuration, user config, databases, images or hooks.
-; There is no [UninstallRun] or [UninstallDelete]: the only deletion is the
-; confirmed `CurUninstallStepChanged` above, and it defaults to keeping the data.
+// What setup manages, exactly:
+//  - program files under {app}, shortcuts, and Inno's standard per-user
+//    uninstall registration;
+//  - one optional HKCU Run value (ScreenSenseGui), only if the "startgui" task
+//    is chosen; it launches the GUI with --minimized (tray only) and is removed
+//    on uninstall;
+//  - an optional post-install launch of the GUI (skipped when silent).
+// Never managed: PATH, shell profiles, services, a recording daemon or its
+// autostart, MCP configuration, user config, databases, images or hooks.
+// There is no [UninstallRun] or [UninstallDelete]: the only deletion is the
+// confirmed `CurUninstallStepChanged` above, and it defaults to keeping the data.
+
+end.

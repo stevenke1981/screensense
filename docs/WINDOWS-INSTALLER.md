@@ -142,6 +142,11 @@ defaults to version `0.3.0` / `0.3.0.0`; pass `-Version` and `-VersionNumber` fo
 another release. A normal build uses the production AppId; test installs must
 use a fixture AppId (see below).
 
+`scripts/verify-inno-script.ps1` compiles the script on its own with a minimal payload
+and fails unless an installer is produced; it is the check that catches a `[Code]`
+syntax error (Pascal uses `{ }` and `//`, not the INI-style `;` that the file sections
+accept). The CI job runs it before the full packaging step.
+
 The repeatable fixture test is `scripts/verify-windows-installer.ps1`. It requires
 fixture-only installers and matching `.build.json` files, refuses an existing
 fixture registration, uses a new directory and retains its logs. It never points
