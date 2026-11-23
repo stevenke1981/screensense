@@ -1558,7 +1558,7 @@ export component AppWindow inherits Window {
                             Group {
                                 Row {
                                     label: root.text(Str.language-label);
-                                    value: root.english ? "English" : "繁體中文";
+                                    value: root.english ? root.text(Str.language-english) : root.text(Str.language-chinese);
                                 }
                                 Row {
                                     last: true;

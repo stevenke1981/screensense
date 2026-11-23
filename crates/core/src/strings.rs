@@ -212,6 +212,8 @@ pub enum Key {
     // Settings page.
     SettingsTitle,
     LanguageLabel,
+    LanguageChinese,
+    LanguageEnglish,
     ThemeLabel,
     ThemeSystem,
     ThemeLight,
@@ -495,6 +497,8 @@ table! {
     RedactedTextOnly => ("Masked screen text", "遮罩後畫面文字"),
     SettingsTitle => ("How ScreenSense behaves", "ScreenSense 的行為設定"),
     LanguageLabel => ("Language", "語言"),
+    LanguageChinese => ("Traditional Chinese", "繁體中文"),
+    LanguageEnglish => ("English", "English"),
     ThemeLabel => ("Theme", "主題"),
     ThemeSystem => ("Follow the system", "跟隨系統"),
     ThemeLight => ("Light", "淺色"),
@@ -684,13 +688,14 @@ mod tests {
         for entry in TABLE {
             assert!(!entry.en.is_empty(), "{:?} has no English text", entry.key);
             assert!(!entry.zh.is_empty(), "{:?} has no Chinese text", entry.key);
-            // A Chinese string that is byte-identical to the English one is only
-            // acceptable for a proper noun.
+            // A Chinese string identical to the English one is only acceptable for a
+            // proper noun, or for the name of a language in that language.
             if entry.zh == entry.en {
-                assert_eq!(
-                    entry.en, "ScreenSense",
+                assert!(
+                    matches!(entry.en, "ScreenSense" | "English"),
                     "{:?} is not translated ({})",
-                    entry.key, entry.en
+                    entry.key,
+                    entry.en
                 );
             }
         }
