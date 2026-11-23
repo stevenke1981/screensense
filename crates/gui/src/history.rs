@@ -13,7 +13,6 @@
 
 use anyhow::{Context, Result};
 use screensense_core::{
-    config::Config,
     privacy::{self, Privacy},
     store::Store,
     types::{Frame, Tier},
@@ -481,22 +480,6 @@ pub fn delete_entry(store: &Store, frame_id: i64) -> Result<()> {
 pub fn delete_app(store: &Store, app: &str) -> Result<u64> {
     let removed = store.forget_app(app)?;
     Ok(removed)
-}
-
-/// The privacy rules the window should judge rows by: the config file's rules, or
-/// `None` when the file cannot be used (in which case nothing is shown).
-pub fn current_privacy(config_path: &Path) -> (Option<Privacy>, Config, bool) {
-    let loaded = Config::load(config_path);
-    let usable = loaded.usable();
-    let privacy = Privacy::new(&loaded.config.privacy, &loaded.config.apps);
-    let warnings = privacy
-        .warnings()
-        .iter()
-        .cloned()
-        .chain(privacy.schedule_warnings().iter().cloned())
-        .collect::<Vec<_>>();
-    let ok = usable && privacy.is_usable() && warnings.is_empty();
-    (ok.then_some(privacy), loaded.config, ok)
 }
 
 /// Sanitise one stored string for display: the same treatment the digest applies,

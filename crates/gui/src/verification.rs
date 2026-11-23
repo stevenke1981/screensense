@@ -697,13 +697,38 @@ enabled=false
     {
         use screensense_core::types::Tier;
         let now = screensense_core::now();
+        // `bank.exe` is hidden by a *rule*, which is what the summary must honour: a
+        // stored tier alone is not trusted, and judging by the rules is the whole point
+        // of the gate. The spans are written first, then the rule is added and the purge
+        // run, so the rows exist under the rules that will judge them and the gate stays
+        // open.
         for (ago, seconds, app, tier) in [
             (3600.0, 600.0, "code.exe", Tier::Full),
             (1800.0, 300.0, "chrome.exe", Tier::Full),
-            (900.0, 120.0, "bank.exe", Tier::Hidden),
+            (900.0, 120.0, "bank.exe", Tier::Full),
         ] {
             let id = service.store.span_open(now - ago, app, "fixture", tier)?;
             service.store.span_set_end(id, now - ago + seconds)?;
+        }
+        // Rewrite the file with the rule, rather than appending a second `[privacy]`
+        // table, which TOML rejects.
+        std::fs::write(
+            &service.config_path,
+            "language='en'
+[capture]
+enabled=false
+[privacy]
+hidden_apps = [\"bank.exe\"]
+",
+        )?;
+        service.read_draft()?;
+        {
+            let loaded = screensense_core::config::Config::load(&service.config_path);
+            let privacy = screensense_core::privacy::Privacy::new(
+                &loaded.config.privacy,
+                &loaded.config.apps,
+            );
+            screensense_core::purge::purge_if_rules_changed(&service.store, &privacy)?;
         }
         let mut sum_extra = CtlExtra::default();
         let reply = perform(service, &mut sum_extra, Action::Summary(2), 930);
@@ -841,7 +866,157 @@ enabled=false
         }
     }
 
-    // The crash log: a panic-shaped message must lose its values but keep its shape,
+    // The privacy gate: with a cleanup pending, *every* read of stored history must be
+    // refused, not just the overview's counts. The independent review found History,
+    // the export, the masked image and the Summary each querying the database directly.
+    {
+        // Record a frame and a masked image under one rule set, then tighten the rules
+        // without running a cleanup. That is exactly the state `policy_pending`
+        // describes.
+        let mut gate_extra = CtlExtra::default();
+        service.read_draft()?;
+        service.save("language='en'\n[capture]\nenabled=false\n", true)?;
+        service.read_draft()?;
+        let now = screensense_core::now();
+        {
+            let loaded = screensense_core::config::Config::load(&service.config_path);
+            let privacy = screensense_core::privacy::Privacy::new(
+                &loaded.config.privacy,
+                &loaded.config.apps,
+            );
+            screensense_core::purge::purge_if_rules_changed(&service.store, &privacy)?;
+        }
+        let day = service
+            .store
+            .data_dir()
+            .map(|d| d.to_path_buf())
+            .unwrap_or_else(|| output.join("data"))
+            .join("images")
+            .join("gate");
+        std::fs::create_dir_all(&day)?;
+        let img = image::RgbImage::from_pixel(64, 32, image::Rgb([10, 20, 30]));
+        img.save_with_format(day.join("g.jpg"), image::ImageFormat::Jpeg)?;
+        let gate_frame = service
+            .store
+            .frame_insert(&screensense_core::types::NewFrame {
+                ts: now - 60.0,
+                app: "code.exe".into(),
+                title: "gate fixture".into(),
+                text: "synthetic gate text".into(),
+                image: Some("images/gate/g.jpg".into()),
+                reason: "first".into(),
+            })?;
+        let span = service.store.span_open(
+            now - 120.0,
+            "code.exe",
+            "gate fixture",
+            screensense_core::types::Tier::Full,
+        )?;
+        service.store.span_set_end(span, now - 60.0)?;
+
+        // Sanity: with the rules unchanged the gate is open and the page reads.
+        let query = crate::history::Query {
+            range: crate::history::Range::Day,
+            limit: 50,
+            ..Default::default()
+        };
+        let reply = perform(
+            service,
+            &mut gate_extra,
+            Action::History(Box::new(query.clone())),
+            970,
+        );
+        apply_reply(ui, 970, reply, Lang::En);
+        if ui.get_history_titles().row_count() == 0 {
+            bail!("the gate fixture is not visible before the rules change");
+        }
+
+        // Tighten the rules and do *not* purge: the stored hash no longer matches.
+        std::fs::write(
+            &service.config_path,
+            "language='en'\n[capture]\nenabled=false\n[privacy]\nhidden_apps=['code.exe']\n",
+        )?;
+
+        let reply = perform(
+            service,
+            &mut gate_extra,
+            Action::History(Box::new(query.clone())),
+            971,
+        );
+        if reply.success {
+            bail!("the history page read rows while a cleanup was pending");
+        }
+        apply_reply(ui, 971, reply, Lang::En);
+        if ui.get_history_titles().row_count() != 0 {
+            bail!("the history list still shows rows with a cleanup pending");
+        }
+
+        let reply = perform(service, &mut gate_extra, Action::Summary(2), 973);
+        if reply.success {
+            bail!("the summary aggregated rows while a cleanup was pending");
+        }
+        apply_reply(ui, 973, reply, Lang::En);
+        {
+            use slint::Model;
+            if ui.get_summary_apps().row_count() != 0 {
+                bail!("the summary page still lists programs with a cleanup pending");
+            }
+        }
+
+        let reply = perform(service, &mut gate_extra, Action::ShowImage(0), 974);
+        apply_reply(ui, 974, reply, Lang::En);
+        if ui.get_history_image_found() {
+            bail!("the image viewer found an image with a cleanup pending");
+        }
+        ui.set_image_open(false);
+
+        let reply = perform(
+            service,
+            &mut gate_extra,
+            Action::Export(Box::new(query.clone()), crate::history::Format::Json),
+            975,
+        );
+        if reply.success {
+            bail!("an export was written while a cleanup was pending");
+        }
+        apply_reply(ui, 975, reply, Lang::En);
+
+        // An invalid configuration shuts it just as firmly.
+        std::fs::write(&service.config_path, "[privacy\n")?;
+        let reply = perform(
+            service,
+            &mut gate_extra,
+            Action::History(Box::new(query.clone())),
+            976,
+        );
+        if reply.success {
+            bail!("the history page read rows with an unusable configuration");
+        }
+        apply_reply(ui, 976, reply, Lang::En);
+
+        // Restore a usable configuration and run the cleanup, so the rest of the run
+        // works on a consistent state; the fixture rows go too.
+        std::fs::write(
+            &service.config_path,
+            "language='en'\n[capture]\nenabled=false\n",
+        )?;
+        service.read_draft()?;
+        let loaded = screensense_core::config::Config::load(&service.config_path);
+        let privacy =
+            screensense_core::privacy::Privacy::new(&loaded.config.privacy, &loaded.config.apps);
+        screensense_core::purge::purge_if_rules_changed(&service.store, &privacy)?;
+        service.store.frame_delete(gate_frame)?;
+        let _ = std::fs::remove_dir_all(&day);
+        let reply = perform(
+            service,
+            &mut gate_extra,
+            Action::History(Box::new(query)),
+            977,
+        );
+        apply_reply(ui, 977, reply, Lang::En);
+    }
+
+    // The crash log: a panic-shaped message must lose its values but keep its shape,    // The crash log: a panic-shaped message must lose its values but keep its shape,
     // and the file must be written in the data directory.
     {
         let data = service

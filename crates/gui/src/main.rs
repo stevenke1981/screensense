@@ -10,6 +10,7 @@
 mod appdata;
 mod controller;
 mod crashlog;
+mod gate;
 mod history;
 mod service;
 mod verification;
@@ -179,6 +180,12 @@ fn apply_reply(ui: &AppWindow, current: u64, reply: Reply, lang: Lang) {
         ui.set_notes(reply.message.clone().into());
     }
     ui.set_busy(false);
+    if !reply.success {
+        // A refused read must not leave the page showing what it showed before: the
+        // gate closed for a reason the user has to act on, and stale rows behind that
+        // message would be worse than an empty list.
+        clear_page_data(ui);
+    }
     if reply.success {
         if let Some(saved_draft) = reply.saved_draft {
             ui.set_draft_baseline(saved_draft.into());
@@ -321,6 +328,26 @@ pub fn load_image(path: &std::path::Path) -> anyhow::Result<slint::Image> {
     let buffer =
         slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(rgba.as_raw(), w, h);
     Ok(slint::Image::from_rgba8(buffer))
+}
+
+/// Blank every page's data so a refused read cannot sit behind a stale list.
+fn clear_page_data(ui: &AppWindow) {
+    let empty: &[String] = &[];
+    ui.set_history_titles(controller::strings(empty));
+    ui.set_history_apps_text(controller::strings(empty));
+    ui.set_history_times(controller::strings(empty));
+    ui.set_history_snippets(controller::strings(empty));
+    ui.set_history_frame_ids(slint::ModelRc::from(&[][..]));
+    ui.set_history_has_image(slint::ModelRc::from(&[][..]));
+    ui.set_history_complete(true);
+    ui.set_summary_apps(controller::strings(empty));
+    ui.set_summary_labels(controller::strings(empty));
+    ui.set_summary_bars(slint::ModelRc::from(&[][..]));
+    ui.set_summary_total("".into());
+    ui.set_summary_visits("".into());
+    ui.set_summary_errors("".into());
+    ui.set_history_image_found(false);
+    ui.set_image_open(false);
 }
 
 fn clear_tiles(ui: &AppWindow) {
@@ -597,10 +624,14 @@ fn perform(service: &mut Service, extra: &mut Extra, action: Action, id: u64) ->
         Action::Summary(range) => {
             let now = screensense_core::now();
             let (from, to) = summary_window(range, now);
-            appdata::summary(&service.store, from, to).map(|summary| {
-                out.summary = Some(summary);
-                ""
-            })
+            // The summary aggregates stored rows, so it goes through the same gate as
+            // the history list: no cleanup pending, no unusable rules.
+            read_gate(service, Lang::En)
+                .and_then(|privacy| appdata::summary(&service.store, &privacy, from, to))
+                .map(|summary| {
+                    out.summary = Some(summary);
+                    ""
+                })
         }
         Action::ClearMarks => {
             let outcome = purge::clear_marks(&service.store);
@@ -615,13 +646,14 @@ fn perform(service: &mut Service, extra: &mut Extra, action: Action, id: u64) ->
                 .map_err(anyhow::Error::from)
         }
         Action::ShowImage(row) => {
-            let privacy = history::current_privacy(&service.config_path).0;
-            let found = match (extra.history_frame_id(row), privacy) {
-                (Some(id), Some(privacy)) => history::frame_image(&service.store, &privacy, id)
+            // The image is content, so it is only looked at through an open gate, and
+            // `frame_image` re-checks the row against those same rules.
+            let found = read_gate(service, Lang::En).ok().and_then(|privacy| {
+                let id = extra.history_frame_id(row)?;
+                history::frame_image(&service.store, &privacy, id)
                     .ok()
-                    .flatten(),
-                _ => None,
-            };
+                    .flatten()
+            });
             out.image = Some(found.map(|p| p.display().to_string()));
             Ok("")
         }
@@ -832,20 +864,28 @@ fn summary_window(range: i32, now: f64) -> (f64, f64) {
     }
 }
 
-/// One page of history, judged by the configuration's current privacy rules.
+/// The gate every read of stored history goes through, with the message to show when
+/// it is shut.
+fn read_gate(
+    service: &Service,
+    lang: Lang,
+) -> anyhow::Result<Box<screensense_core::privacy::Privacy>> {
+    gate::gate(&service.store, &service.config_path)
+        .open()
+        .map(Box::new)
+        .map_err(|reason| anyhow::anyhow!("{}", lang.get(reason.key())))
+}
+
+/// One page of history, read only through an open gate.
 fn history_page(service: &Service, query: &history::Query) -> anyhow::Result<history::Page> {
-    let (privacy, _, usable) = history::current_privacy(&service.config_path);
-    let Some(privacy) = privacy else {
-        anyhow::bail!(if usable {
-            "the privacy rules are not usable".to_string()
-        } else {
-            "repair the configuration before browsing history".to_string()
-        });
-    };
+    let privacy = read_gate(service, Lang::En)?;
     history::page(&service.store, &privacy, screensense_core::now(), query)
 }
 
+/// The programs in the kept history, read only through an open gate.
 fn history_apps(service: &Service) -> anyhow::Result<Vec<String>> {
+    // The gate first: the list of program names is itself derived from stored rows.
+    read_gate(service, Lang::En)?;
     history::apps(&service.store, screensense_core::now(), Range::Week)
 }
 

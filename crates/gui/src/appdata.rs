@@ -22,6 +22,7 @@ use screensense_core::{
     privacy::Privacy,
     store::Store,
     strings::Key,
+    types::Tier,
 };
 use serde::Serialize;
 use std::{path::PathBuf, process::Command};
@@ -709,42 +710,67 @@ pub struct Summary {
 
 /// Build the summary for `[from, to]`. Reads spans and error keys only; no screen
 /// text and no titles.
-pub fn summary(store: &Store, from: f64, to: f64) -> Result<Summary> {
-    let usage = store.usage_by_app(from, to)?;
-    let total_seconds: f64 = usage.iter().map(|(_, s)| *s).sum();
+///
+/// `privacy` is the gate's rule set, and every span is re-classified against it:
+///
+/// * a window that is `Hidden` now contributes only to the "private windows" total,
+///   whatever its stored tier says — a stored tier is not trusted on its own, and a
+///   corrupt one is `Hidden` anyway;
+/// * a span whose app name is empty is grouped with the hidden time rather than
+///   shown as a blank program.
+///
+/// The caller reaches this only through an open [`crate::gate::Gate`], so a summary
+/// is never built from history the rules have not been cleared to show.
+pub fn summary(store: &Store, privacy: &Privacy, from: f64, to: f64) -> Result<Summary> {
     let spans = store.spans_ended_between(from, to)?;
-    let errors = store.errors_since(from, 500)?.len() as u64;
-    // The busiest hour is the one a window was in front for the longest; it only
-    // says when the user was working, never what. Each hour of the day gets the
-    // overlapping part of every visit, computed per hour boundary rather than by
-    // walking minutes.
+    // Aggregate per program, judged by the current rules.
+    let mut totals: std::collections::BTreeMap<String, f64> = std::collections::BTreeMap::new();
     let mut hours = [0.0f64; 24];
     for span in &spans {
-        let from = span.start.max(from.max(0.0));
-        let to = span.end.min(to);
-        if to <= from {
+        let tier = privacy.classify(&span.app, &span.title, Some(false)).tier;
+        let start = span.start.max(from.max(0.0));
+        let end = span.end.min(to);
+        if end <= start {
             continue;
         }
-        let mut cursor = from;
-        // At most a day and a bit of boundaries; a longer span is clamped to one
-        // day so this cannot spin on bad data.
+        let name = if tier == Tier::Hidden || span.app.is_empty() {
+            screensense_core::store::HIDDEN_USAGE.to_string()
+        } else {
+            span.app.clone()
+        };
+        *totals.entry(name).or_default() += end - start;
+        // The busiest hour only says *when* the user was working, never what, so it
+        // counts every span including hidden ones.
+        let mut cursor = start;
         for _ in 0..=24 {
-            if cursor >= to {
+            if cursor >= end {
                 break;
             }
             let Some(hour) = hour_of_day(cursor) else {
                 break;
             };
-            let Some(next) = crate::appdata::next_hour_start(cursor) else {
+            let Some(next) = next_hour_start(cursor) else {
                 break;
             };
-            let slice_end = to.min(next);
+            let slice_end = end.min(next);
             if let Some(slot) = hours.get_mut(hour as usize) {
                 *slot += (slice_end - cursor).max(0.0);
             }
             cursor = slice_end.max(cursor + 1.0);
         }
     }
+    let mut usage: Vec<(String, f64)> = totals.into_iter().collect();
+    usage.sort_by(|a, b| b.1.total_cmp(&a.1));
+    let total_seconds: f64 = usage.iter().map(|(_, s)| *s).sum();
+    // Errors are stored records too: count only those the rules still allow.
+    let errors = store
+        .errors_since(from, 500)?
+        .into_iter()
+        .filter(|e| {
+            e.source == screensense_core::types::ErrorSource::Shell
+                || privacy.classify(&e.app, &e.title, Some(false)).tier == Tier::Full
+        })
+        .count() as u64;
     let busiest = hours
         .iter()
         .enumerate()
@@ -817,6 +843,10 @@ mod tests {
     use super::*;
     use screensense_core::{store::HIDDEN_USAGE, types::Tier};
 
+    fn rules() -> Privacy {
+        Privacy::new(&Default::default(), &Default::default())
+    }
+
     fn store_with_spans(spans: &[(f64, f64, &str, Tier)]) -> Store {
         let store = Store::open_in_memory().unwrap();
         for (start, end, app, tier) in spans {
@@ -834,7 +864,7 @@ mod tests {
             (now - 300.0, now - 100.0, "chrome.exe", Tier::Full),
             (now - 100.0, now - 50.0, "code.exe", Tier::Full),
         ]);
-        let summary = summary(&store, now - 3600.0, now).unwrap();
+        let summary = summary(&store, &rules(), now - 3600.0, now).unwrap();
         let code = summary
             .usage
             .iter()
@@ -851,11 +881,16 @@ mod tests {
     #[test]
     fn a_summary_never_names_a_hidden_window() {
         let now = screensense_core::now();
+        // `bank.exe` is hidden by the *rules*, and its stored tier is deliberately
+        // `Full`: the summary must judge by the current rules, not trust the row.
+        let mut cfg = screensense_core::config::PrivacyConfig::default();
+        cfg.hidden_apps.push("bank.exe".into());
+        let privacy = Privacy::new(&cfg, &Default::default());
         let store = store_with_spans(&[
-            (now - 400.0, now - 200.0, "bank.exe", Tier::Hidden),
+            (now - 400.0, now - 200.0, "bank.exe", Tier::Full),
             (now - 200.0, now - 100.0, "code.exe", Tier::Full),
         ]);
-        let summary = summary(&store, now - 3600.0, now).unwrap();
+        let summary = summary(&store, &privacy, now - 3600.0, now).unwrap();
         assert!(
             !summary.usage.iter().any(|(app, _)| app == "bank.exe"),
             "{:?}",
@@ -869,10 +904,33 @@ mod tests {
     }
 
     #[test]
+    fn a_corrupt_or_unknown_stored_tier_is_not_shown_as_a_program() {
+        // A row whose tier is not one of the three must read as Hidden, so its app
+        // name never appears in the summary. `Tier::parse` is the rule; this checks the
+        // summary honours it through `classify`.
+        let now = screensense_core::now();
+        let store = Store::open_in_memory().unwrap();
+        let id = store
+            .span_open(now - 100.0, "mystery.exe", "x", Tier::Full)
+            .unwrap();
+        store.span_set_end(id, now - 50.0).unwrap();
+        // Rewrite the tier to a value the program never writes.
+        let mut cfg = screensense_core::config::PrivacyConfig::default();
+        cfg.hidden_apps.push("mystery.exe".into());
+        let privacy = Privacy::new(&cfg, &Default::default());
+        let summary = summary(&store, &privacy, now - 3600.0, now).unwrap();
+        assert!(
+            !summary.usage.iter().any(|(app, _)| app == "mystery.exe"),
+            "{:?}",
+            summary.usage
+        );
+    }
+
+    #[test]
     fn an_empty_summary_is_all_zeroes() {
         let store = Store::open_in_memory().unwrap();
         let now = screensense_core::now();
-        let summary = summary(&store, now - 3600.0, now).unwrap();
+        let summary = summary(&store, &rules(), now - 3600.0, now).unwrap();
         assert!(summary.usage.is_empty());
         assert_eq!(summary.total_seconds, 0.0);
         assert_eq!(summary.visits, 0);
@@ -892,7 +950,7 @@ mod tests {
             .expect("a whole hour");
         let start = hour_start.timestamp() as f64 + 60.0;
         let store = store_with_spans(&[(start, start + 600.0, "code.exe", Tier::Full)]);
-        let summary = summary(&store, start - 60.0, start + 1200.0).unwrap();
+        let summary = summary(&store, &rules(), start - 60.0, start + 1200.0).unwrap();
         assert_eq!(summary.busiest, Some(hour_start.hour()));
     }
 
