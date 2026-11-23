@@ -4,14 +4,16 @@ English | [繁體中文](README.zh-TW.md)
 
 ScreenSense is an opt-in local screen context tool. It identifies the foreground window and visible text, keeps a short, privacy-filtered history in local SQLite, and provides a compact summary to AI coding agents through a hook or MCP. The CLI is the Rust binary `screensense`; `screensense-gui` is an optional compact Slint window with a notification-area icon. The CLI works with OpenCode, Claude Code, Codex CLI, Gemini CLI, and other MCP clients.
 
-From v0.2.0 the Windows release also has a per-user Inno Setup installer with both programs; the ZIP and Linux archives contain the CLI. The v0.1.0 CLI exposes seven MCP tools and has no `screen_resume` tool; resume is available only through the user CLI.
+From v0.2.0 the Windows release also has a per-user Inno Setup installer with both programs. From v0.3.0 it adds a portable ZIP with both programs, while the CLI ZIP and the Linux archive contain the CLI. The CLI exposes seven MCP tools and has no `screen_resume` tool; resume is available only through the user CLI.
 
-> **Status: v0.1.0. Read the limits before enabling capture.**
+> **Status: v0.3.0. Read the limits before you turn recording on.**
 >
 > - **Linux / X11:** the daemon, capture, OCR, storage, stop and `doctor --capture` paths pass an Xvfb end-to-end run. Digest, MCP and CLI views have separate store-backed tests.
-> - **Windows 10/11 x64:** CI and local suites pass. A local synthetic, nonactivating window fixture captured and OCR-read seven expected words (892x212); the GitHub Windows runner also passed its synthetic fixture (900x220). A separate memory-only OCR test passed. These fixtures do not establish compatibility with ordinary applications, private-browser detection, notifications, or a live agent session. See [docs/WINDOWS-VERIFICATION.md](docs/WINDOWS-VERIFICATION.md).
-> - **PowerShell:** generated shell-init text parsed under Windows PowerShell 5.1 and PowerShell 7. Actual profile installation and command hooks were not exercised.
-> - **Wayland and macOS:** screen observation is unsupported. The Linux/X11 backend needs an X11 session; macOS has no observation backend.
+> - **Windows 10/11 x64:** the whole workspace builds and its tests pass here and in CI. Capture and OCR were verified only against windows the tests create themselves: a synthetic `PrintWindow` fixture that OCR read correctly, and a memory-only OCR test. That is **not** evidence that ordinary applications (Chrome, Edge, VS Code, Windows Terminal, UWP), covered or minimised windows, other DPI scales or 4K work. The browser private-mode probe has not been run against a real browser, and notifications and a live agent session are unverified. See [docs/WINDOWS-VERIFICATION.md](docs/WINDOWS-VERIFICATION.md).
+> - **Desktop window:** 27 rendered screenshots and the scripted checks in [docs/GUI.md](docs/GUI.md) pass; the interaction checks are internal Slint key events, not physical input or general UI Automation.
+> - **PowerShell:** generated shell-init text parses under Windows PowerShell 5.1 and PowerShell 7. Installing it into a profile and running the hook after real commands has not been exercised.
+> - **Wayland and macOS:** screen observation is unsupported. Linux capture needs an X11 session; the window still runs on Wayland.
+> - **Not a security guarantee.** Regex and OCR filters are best effort, the database and images are not encrypted, and cleanup is not forensic erasure. Read [docs/PRIVACY.md](docs/PRIVACY.md) before recording anything you would not want on disk.
 
 ## How it works
 
@@ -45,7 +47,7 @@ With `language = "zh"` in the config file or `--lang zh`, the digest is written 
 
 ## Install
 
-Find the v0.1.0 archives and checksums at [Releases](https://github.com/stevenke1981/screensense/releases). The Windows archive is unsigned.
+Find the v0.3.0 archives and checksums at [Releases](https://github.com/stevenke1981/screensense/releases). The Windows archive is unsigned.
 
 **Windows runtime:** the optimized x64 executable imports `VCRUNTIME140.dll`. If it is missing, install Microsoft Visual C++ v14 x64 Redistributable ([official download](https://aka.ms/vc14/vc_redist.x64.exe), [supported versions](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist?view=msvc-170)). The archive was smoke-tested after fresh extraction on the build host, not on a clean Windows installation.
 
@@ -64,7 +66,7 @@ See `PORTABLE-README.txt` in the archive.
 **From source** (Rust 1.89 or newer and a C compiler, for the bundled SQLite):
 
 ```
-cargo install --git https://github.com/stevenke1981/screensense --tag v0.1.0 --locked -j1 screensense
+cargo install --git https://github.com/stevenke1981/screensense --tag v0.3.0 --locked -j1 screensense
 ```
 
 Neither install script starts the daemon, edits an AI tool's configuration or enables autostart. Those are the explicit steps below.
@@ -230,7 +232,7 @@ Reporting and the full threat model: [SECURITY.md](SECURITY.md).
 
 - **Prompt injection through on-screen text is reduced, not eliminated.** Screen text is sanitised, wrapped in a fence with a random per-call marker and introduced as "data, not instructions". A model can still be influenced by it. Review what your agent proposes to do.
 - **The database and images are not encrypted.** They are protected by the permissions of your user profile directory; any process running as you can read them. SQLite secure-delete, FTS and WAL cleanup are best effort, not forensic erasure from SSDs or backups.
-- **Detection is best effort.** Sensitive windows are recognised by name and title, secrets by pattern, and both depend on OCR accuracy. A secret the OCR misreads is neither detected nor masked. Sensitive-window marks persist without expiry or a UI clear operation.
+- **Detection is best effort.** Sensitive windows are recognised by name and title, secrets by pattern, and both depend on OCR accuracy. A secret the OCR misreads is neither detected nor masked. Sensitive-window marks persist without expiry; `screensense forgive` or the Data page's "Forget the marks…" clears them (both ask first, and history they already deleted stays deleted).
 - **ScreenSense never executes commands** and makes **no network connection**, with one exception: if you enable the analyzer, it talks to the local model server you configured (loopback only unless `allow_remote` is set). It does call the external programs `tesseract` (Linux, for OCR) and `notify-send` (Linux, if installed, for notifications).
 - The digest itself goes wherever your AI tool sends its prompts.
 

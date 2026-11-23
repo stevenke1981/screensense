@@ -114,9 +114,15 @@ on ScreenSense.
   and title; secrets by pattern. A site that is not on a list, a secret
   without a recognisable shape, or text the OCR engine misread is not caught.
   A secret that OCR misreads is neither detected nor blacked out in the image.
+* **A sensitive-window mark widens access when it is cleared.** A window that once
+  showed a secret is recorded by title only from then on; the mark does not expire.
+  `screensense forgive` or "Forget the marks…" on the Data page removes it, and that
+  is the only action in ScreenSense that makes more of the screen recordable. Both
+  ask for confirmation and neither is reachable from the configuration file, the
+  daemon or an MCP tool. History the mark already caused to be deleted is not
+  restored.
 * Quoted executable paths remain a syntax limitation for generated PowerShell hooks.
-  Regex and OCR filtering are not security guarantees; sensitive-window marks
-  do not expire and have no UI clear operation.
+  Regex and OCR filtering are not security guarantees.
 * **Invalid privacy configuration fails closed.** Invalid TOML or privacy regexes block recording and history reads. Diagnostic commands may display defaults for explanation; this is not a recording fallback. The daemon checks configuration about every 2 seconds.
 * **OCR input is not written as a raw Linux PPM temporary file.** Linux sends captured image bytes to tesseract stdin; Windows OCR uses memory.
 * **`doctor --capture` prints recognised text without a fence.** It shows at

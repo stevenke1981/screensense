@@ -1,6 +1,6 @@
 # Desktop GUI
 
-ScreenSense includes an optional Slint desktop control window in `crates/gui`. It provides local status and privacy controls while preserving the existing CLI and MCP workflows. It is not a recorder front end and it does not replace the daemon.
+ScreenSense includes a Slint desktop window in `crates/gui`. It is the front end of the program — status, a browsable history, the privacy rules, agent connection and settings — while the existing CLI and MCP workflows keep working unchanged. It does not replace the daemon: the window reads the same local database and writes the same configuration file, and the sensor is still started with `screensense daemon start` or the sign-in switch.
 
 ## Build and launch
 
@@ -15,7 +15,7 @@ Traditional Chinese is the default. The second command selects English for that 
 
 When the window opens, the service reads the local config, opens the local store, reads control/heartbeat state, and queries platform capability flags. It does not start a daemon, inspect the foreground window, capture pixels, request OCR, call an analyzer/model, or manage a network connection. A configured analyzer endpoint is shown as configuration only. The GUI itself is subject to ScreenSense's self-application title-only privacy rule.
 
-The GUI does not install or start a daemon, configure an agent, add shell hooks, or enable autostart. Use the existing CLI explicitly for those workflows. Saving configuration can affect an already-running daemon; resuming can allow an already-running daemon to continue according to the saved configuration.
+The GUI never starts a daemon and never adds shell hooks. From 0.3.0 it *can* configure an AI tool (the Agents page, after previewing the change and backing the file up) and switch the sign-in entry on or off (Settings, which writes the same registry value as `screensense autostart`), but only when you press those buttons. Saving configuration or clearing the sensitive-window marks can affect an already-running daemon; resuming can allow it to continue according to the saved configuration.
 
 ## Window, tray and single instance
 
@@ -67,7 +67,7 @@ so they are the real window rather than drawings of it.
    windows visited, errors seen, the busiest hour, and time per program for today,
    yesterday or the last seven days. Hidden windows are counted together and never
    named.
-1. **Overview** shows whether privacy settings are usable, daemon/stop/pause state, capture and analysis configuration, backend capability, and real history counts. It has explicit Pause and Clear pause controls. It never displays captured text or image content. Invalid config/privacy rules block capture and analysis and hide counts. If stored history has a different privacy-rule hash, the snapshot reports `policy_pending`, hides history counts and cached heartbeat notes, but still reports daemon state accurately. Refresh does not purge this data.
+1. **Overview** shows whether privacy settings are usable, daemon/stop/pause state, capture and analysis configuration, backend capability, and real history counts. It has explicit Pause and Clear pause controls. It never displays captured text or image content; that is what the History page is for, and only there (already masked) does any screen-derived content appear. Invalid config/privacy rules block capture and analysis and hide counts. If stored history has a different privacy-rule hash, the snapshot reports `policy_pending`, hides history counts and cached heartbeat notes, but still reports daemon state accurately. Refresh does not purge this data.
 2. **History** shows what was on screen: a search box (over already-redacted text
    only), a program filter, a time range and a virtualised list with "load more".
    A row with a stored image has a button that opens it; the viewer shows the

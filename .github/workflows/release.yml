@@ -1,6 +1,6 @@
 name: Release
 
-# Pushing a tag such as v0.2.0 builds both archives, takes the Windows
+# Pushing a tag such as v0.3.0 builds both archives, takes the Windows
 # installer that the validated CI run built and tested (artifact
 # `windows-installer`), and publishes a GitHub release. Running the workflow by
 # hand builds the same files and keeps them as workflow artifacts only.

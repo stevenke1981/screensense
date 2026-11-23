@@ -20,8 +20,8 @@ Verify the download in PowerShell, then compare with the `.sha256` file (and the
 release's `SHA256SUMS`):
 
 ```powershell
-(Get-FileHash .\ScreenSense-0.2.0-<commit>-windows-x64-setup.exe -Algorithm SHA256).Hash.ToLowerInvariant()
-Get-Content .\ScreenSense-0.2.0-<commit>-windows-x64-setup.sha256
+(Get-FileHash .\ScreenSense-0.3.0-<commit>-windows-x64-setup.exe -Algorithm SHA256).Hash.ToLowerInvariant()
+Get-Content .\ScreenSense-0.3.0-<commit>-windows-x64-setup.sha256
 ```
 
 Installation is per user (`PrivilegesRequired=lowest`, no administrator prompt)
@@ -138,7 +138,7 @@ the original compiler commit separately from the current packaging `commit`.
 Runtime source changes require a fresh build.
 
 The script embeds `packaging/windows/screensense.ico` (setup icon, shortcuts) and
-defaults to version `0.2.0` / `0.2.0.0`; pass `-Version` and `-VersionNumber` for
+defaults to version `0.3.0` / `0.3.0.0`; pass `-Version` and `-VersionNumber` for
 another release. A normal build uses the production AppId; test installs must
 use a fixture AppId (see below).
 

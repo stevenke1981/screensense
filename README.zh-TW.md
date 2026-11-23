@@ -4,14 +4,16 @@
 
 ScreenSense 是一套選用式的本機螢幕情境工具：它辨識目前前景視窗與畫面文字，將經隱私過濾的短期紀錄存入本機 SQLite，並提供摘要給 AI 程式開發代理。代理可透過 hook 在每次提示時收到摘要，或透過 MCP 按需查詢。CLI 是 Rust 執行檔 `screensense`；`screensense-gui` 是可縮到系統匣的精簡 Slint 視窗（選用）；CLI 支援 OpenCode、Claude Code、Codex CLI、Gemini CLI，以及其他支援 MCP 的工具。
 
-自 v0.2.0 起，Windows 發行版另附 Inno Setup 個人安裝程式，內含 CLI 與 GUI；ZIP 與 Linux 壓縮檔只含 CLI。CLI 提供七個 MCP 工具，沒有 `screen_resume`；要提早恢復只能由使用者執行 `screensense resume`。
+自 v0.2.0 起，Windows 發行版另附 Inno Setup 個人安裝程式，內含 CLI 與 GUI；自 v0.3.0 起另有含兩個程式的可攜版 ZIP，而 CLI 的 ZIP 與 Linux 壓縮檔只含 CLI。CLI 提供七個 MCP 工具，沒有 `screen_resume`；要提早恢復只能由使用者執行 `screensense resume`。
 
-> **狀態：v0.1.0。啟用擷取前請先閱讀限制。**
+> **狀態：v0.3.0。啟用錄製前請先閱讀限制。**
 >
-> - **Linux／X11：** daemon、擷取、OCR、儲存、停止及 `doctor --capture` 通過 Xvfb 端對端驗證；digest、MCP 與 CLI 另有以測試資料庫為基礎的測試。
-> - **Windows 10/11 x64：** CI 與本機測試已通過。本機與 GitHub Windows runner 的自建非啟用式視窗擷取/OCR fixture 均辨識出七個預期字詞，記憶體內 OCR 也已通過。這些測試不代表一般應用程式、私人瀏覽 UI Automation、通知或即時 agent 工作階段已驗證。詳見 [docs/WINDOWS-VERIFICATION.md](docs/WINDOWS-VERIFICATION.md)。
-> - **PowerShell：**產生的 shell-init 指令可由 Windows PowerShell 5.1 與 PowerShell 7 解析；尚未實際安裝 profile 或執行 hooks。
-> - **Wayland 與 macOS：**不支援畫面觀察。Linux/X11 backend 需要 X11 工作階段；macOS 尚無畫面觀察 backend。
+> - **Linux / X11：** daemon、擷取、OCR、儲存、停止與 `doctor --capture` 皆通過 Xvfb 端到端測試；digest、MCP 與 CLI 檢視則有各自以資料庫為基礎的測試。
+> - **Windows 10/11 x64：** 整個 workspace 可建置，測試在本機與 CI 都通過。擷取與 OCR **只**在測試自己建立的視窗上驗證過（合成 `PrintWindow` fixture 與純記憶體 OCR）。這**不**代表一般應用程式（Chrome、Edge、VS Code、Windows Terminal、UWP）、被遮蓋或最小化的視窗、其他 DPI 縮放或 4K 可以正常運作。瀏覽器無痕探測尚未對真實瀏覽器執行，通知與實際的代理工作階段也尚未驗證。詳見 [docs/WINDOWS-VERIFICATION.md](docs/WINDOWS-VERIFICATION.md)。
+> - **桌面視窗：** 27 張實際渲染截圖與 [docs/GUI.md](docs/GUI.md) 的腳本化檢查皆通過；互動檢查是 Slint 的內部按鍵事件，不是實體輸入或一般桌面 UI Automation。
+> - **PowerShell：** 產生的 shell-init 文字可在 Windows PowerShell 5.1 與 PowerShell 7 解析；實際安裝到 profile 並在真實指令後執行 hook 尚未驗證。
+> - **Wayland 與 macOS：** 不支援螢幕觀察。Linux 擷取需要 X11 工作階段；視窗本身在 Wayland 仍可執行。
+> - **不是安全保證。** 正規表示式與 OCR 過濾是盡力而為，資料庫與影像沒有加密，清除也不是鑑識等級的抹除。錄製任何你不想留在磁碟上的內容前，請先讀 [docs/PRIVACY.md](docs/PRIVACY.md)。
 
 ## 運作方式
 
@@ -45,7 +47,7 @@ Latest image: C:\Users\me\AppData\Local\screensense\images\2026-10-10\135803_114
 
 ## 安裝
 
-v0.1.0 的壓縮檔與校驗碼請見 [Releases](https://github.com/stevenke1981/screensense/releases)。Windows 壓縮檔未簽章。
+v0.3.0 的壓縮檔與校驗碼請見 [Releases](https://github.com/stevenke1981/screensense/releases)。Windows 壓縮檔未簽章。
 
 **Windows 10/11（x64）。** 從 [Releases](https://github.com/stevenke1981/screensense/releases) 下載 `screensense-x86_64-pc-windows-msvc.zip`，解壓縮至 PATH 中的目錄。或執行 [`install.ps1`](install.ps1)：下載最新發行包、驗證 SHA-256、解壓至 `%LOCALAPPDATA%\Programs\screensense`，並將目錄加入使用者 PATH。文字辨識使用 Windows 內建 OCR，需要系統已安裝支援 OCR 的語言。
 
@@ -61,7 +63,7 @@ v0.1.0 的壓縮檔與校驗碼請見 [Releases](https://github.com/stevenke1981
 **從原始碼建置**（需要 Rust 1.89 以上，以及用來編譯內建 SQLite 的 C 編譯器）：
 
 ```
-cargo install --git https://github.com/stevenke1981/screensense --tag v0.1.0 --locked -j1 screensense
+cargo install --git https://github.com/stevenke1981/screensense --tag v0.3.0 --locked -j1 screensense
 ```
 
 兩支安裝腳本都不會啟動背景程式、不會修改任何 AI 工具的設定檔，也不會設定開機自動啟動。這些都是下面要你自己明確執行的步驟。
@@ -216,7 +218,7 @@ MCP 伺服器提供七個工具，不包含 resume。`screen_pause` 可以要求
 
 - **螢幕文字造成的提示詞注入只能降低，無法根除。** 螢幕文字會先經過清理，包在每次呼叫都隨機產生的圍欄標記裡，並明確標示為「資料，不是指令」。模型仍然可能受到影響，所以請檢查助理打算執行的動作。
 - **資料庫與截圖沒有加密。** 它們只靠你的使用者設定檔目錄權限保護；任何以你的身分執行的程式都讀得到。
-- **偵測只能盡力而為。** 敏感視窗靠名稱與標題辨識，機密資訊靠樣式比對，兩者都取決於 OCR 的準確度。OCR 讀錯的機密既偵測不到，也不會被遮蔽。
+- **偵測只能盡力而為。** 敏感視窗靠名稱與標題辨識，機密資訊靠樣式比對，兩者都取決於 OCR 的準確度。OCR 讀錯的機密既偵測不到，也不會被遮蔽。敏感視窗標記不會到期，但可用 `screensense forgive` 或資料頁的「清除標記…」清除（兩者都會先確認；先前因此刪除的歷史不會恢復）。
 - **ScreenSense 本身絕不執行使用者的指令**，也**不會建立任何網路連線**。唯一的例外是你啟用分析器時，它會連到你設定的本機模型伺服器（除非設定 `allow_remote`，否則只允許本機迴路位址）。它會呼叫外部程式 `tesseract`（Linux，用於 OCR）和 `notify-send`（Linux，若已安裝，用於通知）。
 - 摘要本身會隨著你的提示，被送到你的 AI 工具送出提示的任何地方。
 
