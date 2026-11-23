@@ -432,6 +432,7 @@ impl Sandbox {
             can_capture: false,
             idle_since: None,
             paused_until: None,
+            schedule_paused: false,
             current: Some(Current {
                 app: app.into(),
                 title: title.into(),
@@ -1155,6 +1156,62 @@ fn hook_survives_a_corrupt_database() {
 // ---------------------------------------------------------------------------
 // record
 // ---------------------------------------------------------------------------
+
+#[test]
+fn a_scheduled_pause_stops_shell_commands_like_a_manual_pause() {
+    // The independent review found that `record` only asked about the user's manual
+    // pause, so a meeting slot configured on the Privacy page still let every command
+    // into the history. A window that covers the whole day makes the test independent
+    // of when it runs.
+    let sb = Sandbox::new();
+    let all_day = "language='en'
+[privacy]
+schedule = [{ from = '00:00', to = '23:59', days = [] }]
+";
+    sb.write_config(all_day);
+
+    // Within the window: nothing is stored, and the contract still holds (exit 0,
+    // silent).
+    assert_silent_ok(&sb.record("1", &["cargo build"]));
+    assert!(
+        sb.store().commands_page(0, 10).unwrap().is_empty(),
+        "a scheduled pause must stop shell commands from being stored"
+    );
+    assert!(sb.errors().is_empty(), "and no error row either");
+
+    // `status` says *why*, rather than pretending nothing is running.
+    let status = sb.run(&["status"]);
+    assert!(
+        status.stdout.contains("schedule"),
+        "status must name the schedule: {}",
+        status.stdout
+    );
+
+    // The prompt digest must not carry screen-derived history either.
+    let hook = sb.run_stdin(&["hook"], b"{\"prompt\":\"what am I doing?\"}");
+    assert_eq!(hook.code, 0);
+    if !hook.stdout.trim().is_empty() {
+        assert!(
+            hook.stdout.contains("schedule"),
+            "a paused digest must say so and hold nothing else: {}",
+            hook.stdout
+        );
+        assert!(
+            !hook.stdout.contains("cargo build"),
+            "a paused digest leaked a command: {}",
+            hook.stdout
+        );
+    }
+
+    // Outside the window the command is stored again, so the test proves the schedule
+    // is what stopped it.
+    sb.write_config(
+        "language='en'
+",
+    );
+    assert_silent_ok(&sb.record("0", &["cargo build"]));
+    assert_eq!(sb.store().commands_page(0, 10).unwrap().len(), 1);
+}
 
 #[test]
 fn record_stores_commands_and_failures() {

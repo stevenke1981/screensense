@@ -56,6 +56,30 @@ impl App {
         Ok(())
     }
 
+    /// Is recording paused right now?
+    ///
+    /// Two things pause recording, and *both* have to be asked, because every entry
+    /// point that records anything needs the same answer:
+    ///
+    /// 1. the user's manual pause (`control.paused_until`);
+    /// 2. a configured schedule window (`[privacy] schedule`). The daemon honoured
+    ///    this in memory only, so `record` — the command the shell integration calls
+    ///    after every command — kept storing commands during a "paused" meeting slot.
+    ///
+    /// A schedule only ever pauses, and it is not part of the rules hash, so asking
+    /// here widens nothing.
+    pub fn paused_now(&self, now: f64) -> anyhow::Result<bool> {
+        if self
+            .store
+            .control()?
+            .paused_until
+            .is_some_and(|until| until > now)
+        {
+            return Ok(true);
+        }
+        Ok(self.privacy.schedule_pauses_now())
+    }
+
     /// A rendering context stamped with the current time.
     pub fn ctx(&self) -> Ctx<'_> {
         Ctx {

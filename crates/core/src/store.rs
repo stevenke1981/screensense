@@ -2086,6 +2086,7 @@ mod tests {
             can_capture: true,
             idle_since: Some(1200.0),
             paused_until: None,
+            schedule_paused: false,
             current: Some(Current {
                 app: "code".into(),
                 title: "main.rs".into(),

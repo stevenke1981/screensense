@@ -569,6 +569,7 @@ impl Sensor {
             can_capture: self.can_capture,
             idle_since: self.idle_since,
             paused_until: self.paused_until,
+            schedule_paused: self.scheduled_pause,
             // The stored title: already redacted, and empty for a Hidden window.
             current: self.current.as_ref().map(|c| Current {
                 app: c.app.clone(),

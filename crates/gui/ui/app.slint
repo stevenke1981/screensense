@@ -401,6 +401,8 @@ export component AppWindow inherits Window {
     in property <bool> running: false;
     in property <bool> stopped: false;
     in property <int> paused-minutes: 0;
+    // A configured schedule window is active (see the Privacy page).
+    in property <bool> schedule-paused: false;
     in property <bool> capture-enabled: false;
     in property <bool> images-enabled: false;
     in property <bool> analysis-enabled: false;
@@ -610,10 +612,11 @@ export component AppWindow inherits Window {
     out property <string> state-title: !root.usable ? root.text(Str.state-blocked)
         : root.stopped ? root.text(Str.state-stopped)
         : root.paused-minutes > 0 ? root.text(Str.state-paused)
+        : root.schedule-paused ? root.text(Str.state-scheduled-pause)
         : root.running ? root.text(Str.state-running)
         : root.text(Str.state-not-running);
     property <color> state-color: !root.usable ? Theme.danger
-        : root.paused-minutes > 0 ? Theme.warning
+        : root.paused-minutes > 0 || root.schedule-paused ? Theme.warning
         : root.running && !root.stopped ? Theme.success
         : Theme.muted;
     property <bool> idle: root.confirm-kind == 0;
@@ -764,7 +767,9 @@ export component AppWindow inherits Window {
                             Text {
                                 text: root.paused-minutes > 0
                                     ? root.pause-text
-                                    : root.text(Str.opening-does-not-record);
+                                    : root.schedule-paused
+                                        ? root.text(Str.scheduled-pause-active)
+                                        : root.text(Str.opening-does-not-record);
                                 color: Theme.muted;
                                 font-size: Theme.font-small;
                                 wrap: word-wrap;
@@ -2376,6 +2381,8 @@ export component Tray inherits SystemTrayIcon {
     in property <bool> usable: false;
     in property <bool> running: false;
     in property <int> paused-minutes: 0;
+    // A configured schedule window is active (see the Privacy page).
+    in property <bool> schedule-paused: false;
     public pure function tray-text(index: int) -> string {
         return index >= 0 && index < root.texts.length ? root.texts[index] : "";
     }

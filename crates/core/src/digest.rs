@@ -411,6 +411,47 @@ fn active_pause(ctx: &Ctx, hb: Option<&Heartbeat>) -> Option<Ts> {
         .fold(None, |acc: Option<Ts>, t| Some(acc.map_or(t, |a| a.max(t))))
 }
 
+/// Is recording paused right now, and why?
+///
+/// A manual pause has a deadline; a *scheduled* pause does not — it is a repeated
+/// window from the configuration, and the daemon reports it as a flag. Both stop
+/// recording, so both are asked here, and every caller that tells the user "recording
+/// is paused" goes through this so the two can never disagree.
+pub enum Pause {
+    /// The user's own pause, until this time.
+    Manual(Ts),
+    /// A configured schedule window is active.
+    Scheduled,
+}
+
+impl Pause {
+    pub fn deadline(&self) -> Option<Ts> {
+        match self {
+            Pause::Manual(until) => Some(*until),
+            Pause::Scheduled => None,
+        }
+    }
+}
+
+/// The pause in force right now, if any.
+pub fn active_pause_now(ctx: &Ctx, hb: Option<&Heartbeat>) -> Option<Pause> {
+    if let Some(until) = active_pause(ctx, hb) {
+        return Some(Pause::Manual(until));
+    }
+    // A schedule is reported by the running daemon, or read from the configuration
+    // when nothing is running (the CLI can be used without a sensor).
+    let scheduled = hb.is_some_and(|h| h.schedule_paused) || ctx.privacy.schedule_pauses_now();
+    scheduled.then_some(Pause::Scheduled)
+}
+
+fn scheduled_pause_line(ctx: &Ctx) -> String {
+    ctx.t(
+        "Recording paused by the schedule in your privacy settings.",
+        "錄製已由隱私設定中的排程暫停。",
+    )
+    .to_string()
+}
+
 fn paused_line(ctx: &Ctx, until: Ts) -> String {
     match ctx.lang {
         Lang::En => format!("Recording paused until {}.", ctx.hm(until)),
@@ -873,8 +914,11 @@ pub fn build(ctx: &Ctx, mode: Mode) -> Option<String> {
     };
 
     // ---- gather ----
+    // A pause stops the block from carrying any screen-derived content, and a
+    // *scheduled* pause counts exactly like a manual one: the user asked for those
+    // hours to be quiet, so the agent must not receive the timeline either.
     let pause = if alive {
-        active_pause(ctx, hb.as_ref())
+        active_pause_now(ctx, hb.as_ref())
     } else {
         None
     };
@@ -886,8 +930,11 @@ pub fn build(ctx: &Ctx, mode: Mode) -> Option<String> {
     let mut insight: Option<String> = None;
     let mut image: Option<String> = None;
 
-    if let Some(until) = pause {
-        state.push(paused_line(ctx, until));
+    if let Some(pause) = pause {
+        state.push(match pause {
+            Pause::Manual(until) => paused_line(ctx, until),
+            Pause::Scheduled => scheduled_pause_line(ctx),
+        });
     } else {
         let now = if alive {
             hb.as_ref().and_then(|h| now_info(ctx, h))
@@ -1553,8 +1600,11 @@ pub fn status(ctx: &Ctx) -> String {
             ),
         ));
     }
-    if let Some(until) = active_pause(ctx, hb.as_ref()) {
-        body.push(paused_line(ctx, until));
+    if let Some(pause) = active_pause_now(ctx, hb.as_ref()) {
+        body.push(match pause {
+            Pause::Manual(until) => paused_line(ctx, until),
+            Pause::Scheduled => scheduled_pause_line(ctx),
+        });
     } else if alive {
         body.push(
             hb.as_ref()

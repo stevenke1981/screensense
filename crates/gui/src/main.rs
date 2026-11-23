@@ -137,6 +137,7 @@ fn apply_snapshot(ui: &AppWindow, s: &Snapshot, reload: bool) {
     ui.set_running(s.running);
     ui.set_stopped(s.stopped);
     ui.set_paused_minutes(s.paused_minutes);
+    ui.set_schedule_paused(s.scheduled_pause);
     ui.set_capture_enabled(s.capture_enabled);
     ui.set_images_enabled(s.images_enabled);
     ui.set_analysis_enabled(s.analysis_enabled);

@@ -239,7 +239,15 @@ pub struct Heartbeat {
     /// False when the platform cannot capture (e.g. Wayland, no display).
     pub can_capture: bool,
     pub idle_since: Option<Ts>,
+    /// The user's manual pause deadline.
     pub paused_until: Option<Ts>,
+    /// True while a configured schedule window keeps recording paused.
+    ///
+    /// This is reported separately from `paused_until` on purpose: a schedule never
+    /// writes the user's pause, so a reader (the window, `status`, the digest) can say
+    /// *why* nothing is being recorded without inventing a deadline.
+    #[serde(default)]
+    pub schedule_paused: bool,
     pub current: Option<Current>,
     /// Human-readable problems (config errors, missing OCR…), shown by `status`.
     #[serde(default)]
@@ -259,6 +267,7 @@ impl Default for Heartbeat {
             can_capture: false,
             idle_since: None,
             paused_until: None,
+            schedule_paused: false,
             current: None,
             notes: Vec::new(),
         }

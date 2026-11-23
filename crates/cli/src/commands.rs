@@ -647,13 +647,9 @@ fn record_inner(args: &RecordArgs) -> Result<(), &'static str> {
     }
     let revision = app.store.privacy_revision().map_err(|_| "control")?;
     let now = screensense_core::now();
-    let paused = app
-        .store
-        .control()
-        .map_err(|_| "control")?
-        .paused_until
-        .is_some_and(|t| t > now);
-    if paused {
+    // Both the manual pause and a scheduled pause stop this: a user who scheduled a
+    // meeting slot expects it to behave like a pause, including for shell commands.
+    if app.paused_now(now).map_err(|_| "control")? {
         return Ok(());
     }
     // None: the command names something hidden or contains a secret. Then nothing is

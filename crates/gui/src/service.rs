@@ -18,6 +18,8 @@ pub struct Snapshot {
     pub running: bool,
     pub stopped: bool,
     pub paused_minutes: i32,
+    /// A configured schedule window is keeping recording paused right now.
+    pub scheduled_pause: bool,
     pub capture_enabled: bool,
     pub images_enabled: bool,
     pub analysis_enabled: bool,
@@ -276,6 +278,10 @@ impl Service {
                 .paused_until
                 .filter(|t| *t > now)
                 .map_or(0, |t| ((t - now) / 60.0).ceil().clamp(0.0, 1440.0) as i32),
+            // Reported so the window can say *why* nothing is being recorded: a
+            // schedule is not the user's pause and has no deadline to count down.
+            scheduled_pause: hb.as_ref().is_some_and(|h| h.schedule_paused)
+                || privacy.schedule_pauses_now(),
             capture_enabled: usable && cfg.capture.enabled,
             images_enabled: usable && cfg.capture.keep_images,
             analysis_enabled: usable && cfg.analyzer.enabled,
