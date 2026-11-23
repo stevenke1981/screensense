@@ -119,8 +119,8 @@ Linux X11 end-to-end, the Windows fixture tests and the GUI verification keep th
 coverage described in [docs/GUI.md](docs/GUI.md) and
 [docs/WINDOWS-VERIFICATION.md](docs/WINDOWS-VERIFICATION.md). New in 0.3.0:
 
-- Windows 11 x64, 144 DPI: `cargo test --workspace` (100 CLI unit, 38 CLI
-  integration, 382 core, 65 GUI and 32 platform tests), both opt-in native Windows
+- Windows 11 x64, 144 DPI: `cargo test --workspace` (103 CLI unit, 40 CLI
+  integration, 391 core, 75 GUI and 32 platform tests), both opt-in native Windows
   fixtures, `doctor --capture` against an owned fixture window, a full sensor run
   against an owned fixture window (`scripts/verify-daemon.ps1`), the installer
   script's uninstall question, and the measured performance above.

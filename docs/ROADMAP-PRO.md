@@ -79,7 +79,7 @@ change retention, theme and sign-in behaviour, and check for updates.
 6. A mistyped pause time would have blocked recording entirely.
 7. `hour_of_day` accepted nonsense timestamps.
 
-**Test totals.** 103 CLI unit, 38 CLI integration, 388 core, 75 GUI, 32 platform
+**Test totals.** 103 CLI unit, 40 CLI integration, 391 core, 75 GUI, 32 platform
 (2 opt-in native Windows fixtures, both passing), plus `detached_stdio` and the two
 Windows end-to-end scripts. `--verify-ui` renders 27 screenshots and asserts the
 string table, history paging/search/delete/export, the image viewer, the privacy
@@ -94,12 +94,12 @@ Run on this machine, in this worktree, after the last commit:
 |---|---|
 | `cargo fmt --all --check` | clean |
 | `cargo clippy --workspace --all-targets -- -D warnings` | clean |
-| `cargo test --workspace` | 103 CLI unit, 38 CLI integration, 388 core, 72 GUI, 32 platform (2 ignored, run below) |
+| `cargo test --workspace` | 103 CLI unit, 40 CLI integration, 391 core, 75 GUI, 32 platform (2 ignored, run below) |
 | `cargo test -p screensense-platform -- --ignored` | both native Windows fixtures pass (PrintWindow 885×205 + Windows OCR, 7 words; memory-only OCR) |
 | `cargo test -p screensense-platform --test detached_stdio` | passes; end-of-file in about 14 ms |
 | `scripts/verify-fixture.ps1` | capture 1328×439 in 55 ms, OCR 6 lines / 12 words, only the fixture's own window |
 | `scripts/verify-daemon.ps1 -Jiggle` | daemon start, heartbeat, tracking, capture, masked image, `status`, `recent`, stop, temporary data removed |
-| `screensense-gui --verify-ui` | 25 screenshots + every check listed in [GUI.md](GUI.md) |
+| `screensense-gui --verify-ui` | 27 screenshots + all 16 checks listed in [GUI.md](GUI.md) |
 | `scripts/measure-performance.ps1` | see [PERFORMANCE.md](PERFORMANCE.md) |
 | `screensense-gui --verify-ui` with `SCREENSENSE_VERIFY_NETWORK=1` | the update check reaches GitHub Releases and reads the newest tag |
 | `scripts/package-portable.ps1` on the release build | ZIP of 11 entries; extracted to a new folder, the real binary reported its config and data paths inside that folder and did not create `%LOCALAPPDATA%\screensense` |
