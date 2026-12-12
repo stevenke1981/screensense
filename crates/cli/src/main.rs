@@ -358,9 +358,13 @@ fn main() {
 
     let cli = match Cli::try_parse_from(&argv) {
         Ok(c) => c,
-        // Help and version go to stdout with exit 0; real usage errors are silent for the
-        // quiet commands (the calling tool must not be bothered), exit 2 for the rest.
-        Err(e) if quiet_cmd && e.use_stderr() => std::process::exit(0),
+        // `hook` and `record` are run by other programs, and their contract is that they
+        // print nothing but the hook's one JSON line and always exit 0. That includes
+        // `--help`: a help screen on stdout would be parsed as a hook reply by whatever
+        // called us. So for those two commands *any* clap outcome other than a successful
+        // parse is swallowed (exit 0, no output). Every other command keeps normal
+        // help/version on stdout and usage errors on stderr.
+        Err(_) if quiet_cmd => std::process::exit(0),
         Err(e) => e.exit(),
     };
 

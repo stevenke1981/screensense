@@ -26,8 +26,18 @@ use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+/// A build script has no caller to return an error to: it either produces the
+/// generated files or the compile fails. `fail` makes that explicit instead of
+/// panicking on `unwrap`/`expect`, which CLAUDE.md forbids outside tests.
+fn fail(message: &str) -> ! {
+    eprintln!("{message}");
+    std::process::exit(1);
+}
+
 fn main() {
-    let out_dir = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR"));
+    let Some(out_dir) = env::var_os("OUT_DIR").map(PathBuf::from) else {
+        fail("OUT_DIR is not set; cargo always sets it for a build script");
+    };
     let strings_rs = Path::new("../core/src/strings.rs");
     println!("cargo:rerun-if-changed={}", strings_rs.display());
     println!("cargo:rerun-if-changed=ui/app.slint");
@@ -138,7 +148,9 @@ fn write_indices(path: &Path, keys: &[String]) {
         ));
     }
     out.push_str("}\n");
-    fs::write(path, out).expect("write strings.slint");
+    if let Err(error) = fs::write(path, out) {
+        fail(&format!("cannot write {}: {error}", path.display()));
+    }
 }
 
 fn write_key_list(path: &Path, keys: &[String]) {
@@ -155,5 +167,7 @@ fn write_key_list(path: &Path, keys: &[String]) {
         out.push_str(&format!("    \"{key}\",\n"));
     }
     out.push_str("];\n");
-    fs::write(path, out).expect("write string_keys.rs");
+    if let Err(error) = fs::write(path, out) {
+        fail(&format!("cannot write {}: {error}", path.display()));
+    }
 }

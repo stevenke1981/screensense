@@ -1158,6 +1158,40 @@ fn hook_survives_a_corrupt_database() {
 // ---------------------------------------------------------------------------
 
 #[test]
+fn hook_and_record_print_nothing_to_stdout_even_for_help() {
+    // CLAUDE.md: `hook` and `record` "always exit 0 and never print anything except
+    // (for `hook`) one line of JSON". The review found `--help` still printed a help
+    // screen on stdout, which a calling tool would parse as the hook's reply.
+    let sb = Sandbox::new();
+    for args in [
+        vec!["hook", "--help"],
+        vec!["hook", "-h"],
+        vec!["hook", "--version"],
+        vec!["hook", "--nonsense"],
+        vec!["record", "--help"],
+        vec!["record", "-h"],
+        vec!["record", "--version"],
+    ] {
+        let out = sb.run(&args);
+        assert_eq!(out.code, 0, "{args:?} must exit 0");
+        assert!(
+            out.stdout.is_empty(),
+            "{args:?} printed {} bytes on stdout: {:?}",
+            out.stdout.len(),
+            out.stdout
+        );
+    }
+    // A normal hook call still answers with at most one line of JSON.
+    let out = sb.run_stdin(&["hook"], b"{\"prompt\":\"hello\"}");
+    assert_eq!(out.code, 0);
+    assert!(
+        out.stdout.lines().count() <= 1,
+        "the hook must print at most one line: {:?}",
+        out.stdout
+    );
+}
+
+#[test]
 fn a_scheduled_pause_stops_shell_commands_like_a_manual_pause() {
     // The independent review found that `record` only asked about the user's manual
     // pause, so a meeting slot configured on the Privacy page still let every command

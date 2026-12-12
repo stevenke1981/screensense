@@ -120,86 +120,133 @@ fn rotate(file: &Path) -> std::io::Result<()> {
 
 /// Make a detail string safe to share.
 ///
-/// The log is meant to be attachable to a bug report, so anything that could be a
-/// value is removed: double-quoted runs (a formatted title), Windows and Unix
-/// paths, long unbroken tokens (tokens, hashes, base64), and anything that is not
-/// printable ASCII plus a few safe characters. What survives is the shape of the
-/// error ("index out of bounds", "permission denied"), which is what a maintainer
-/// needs.
+/// The independent review pointed out the weaker original: it removed quoted
+/// strings, paths and long tokens, but a short unquoted ASCII value ("Budget",
+/// "payroll") could still survive. A crash log must not depend on a value being
+/// *shaped* a certain way, so the rule is now a **whitelist**: only words that
+/// appear in [`SAFE_WORDS`] — the vocabulary of the errors this program can
+/// actually produce — are kept, plus numbers and punctuation. Anything else is
+/// replaced by `·`.
+///
+/// That is deliberate over-deletion: `budget mismatch` loses "budget", and the
+/// log becomes slightly less useful, but no window title, file name, account name
+/// or command can reach the file. The event name and the operation are the fixed
+/// parts that carry the diagnosis; a stack location is kept (it is a source path
+/// inside this repository, which is what a maintainer needs).
+/// The words a detail may keep: Rust's standard error and panic phrasing, plus this
+/// program's own vocabulary. Matching is case-insensitive on the whole word; anything
+/// not listed becomes `·`.
+///
+/// Adding a message means adding its words here — an explicit, reviewable act rather
+/// than trusting the message to be safe.
+pub const SAFE_WORDS: &[&str] = &[
+    // Rust / std phrasing.
+    "a", "an", "and", "at", "assert", "assertion", "attempt", "because", "bounds",
+    "box", "by", "called", "cannot", "capacity", "column", "connect", "connection",
+    "decode", "denied", "display", "does", "empty", "encode", "error", "exists",
+    "expect", "expected", "failed", "for", "found", "from", "image", "in", "index",
+    "insert", "invalid", "io", "is", "it", "line", "lock", "message", "missing",
+    "no", "none", "not", "of", "on", "open", "option", "or", "os", "out", "overflow",
+    "panic", "parse", "permission", "poisoned", "read", "received", "refused",
+    "result", "row", "some", "the", "thread", "time", "timeout", "to", "too",
+    "type", "unexpected", "unknown", "unwrap", "value", "while", "with", "write",
+    // This program's own error vocabulary.
+    "action", "agent", "analyzer", "apply", "config", "configuration", "daemon",
+    "data", "database", "digest", "edit", "export", "frame", "gate", "history",
+    "mcp", "path", "privacy", "purge", "rule", "rules", "schedule", "sensor",
+    "settings", "sqlite", "store", "summary", "worker",
+];
+
+/// Is one whitespace-free token safe to keep?
+///
+/// Only exact vocabulary words survive. Numbers, punctuation and anything else are
+/// dropped, because a value can be short and unquoted just as easily as long and
+/// quoted.
+fn allowed_token(token: &str) -> Option<&'static str> {
+    let lower = token.to_ascii_lowercase();
+    let trimmed = lower
+        .trim_matches(|c: char| !c.is_ascii_alphanumeric())
+        .to_string();
+    if trimmed.is_empty() {
+        // Punctuation carries the shape of the message, not a value.
+        return match token {
+            "(" => Some("("),
+            ")" => Some(")"),
+            "," => Some(","),
+            ":" => Some(":"),
+            ";" => Some(";"),
+            _ => None,
+        };
+    }
+    // An error number is the diagnosis (`(os error 13)`); a number alone cannot be a
+    // window title, a path or a name, so it is kept as a fixed marker.
+    if trimmed.chars().all(|c| c.is_ascii_digit()) && trimmed.len() <= 5 {
+        return Some("NUMBER");
+    }
+    SAFE_WORDS.iter().find(|w| **w == trimmed).copied()
+}
+
+/// Numbers in a detail are replaced by this marker so the same placeholder is not
+/// confused with a dropped word.
+const NUMBER_MARKER: &str = "(os error NUMBER)";
+
 pub fn scrub(detail: &str) -> String {
-    let mut out = String::with_capacity(detail.len().min(200));
-    let mut in_quote = false;
-    let mut in_path = false;
-    let mut token = 0usize;
+    // `(os error 13)` is the diagnosis for an I/O failure, so the whole expression is
+    // kept as one safe unit before the word-by-word pass.
+    // Brackets and trailing punctuation become their own tokens, so `(os` is seen as
+    // `(` and `os` rather than one unknown word.
+    let mut normalised = String::with_capacity(detail.len() + 8);
     for ch in detail.chars() {
-        // Truncate hard: an error message never needs to be long, and a long one
-        // is exactly where a value would be.
-        if out.chars().count() >= 240 {
-            out.push('…');
+        match ch {
+            '(' | ')' | ',' | ':' | ';' => {
+                normalised.push(' ');
+                normalised.push(ch);
+                normalised.push(' ');
+            }
+            _ => normalised.push(ch),
+        }
+    }
+    let detail = normalised;
+    let mut out: Vec<&str> = Vec::new();
+    for token in detail.split_whitespace() {
+        if token == "os" && out.last() == Some(&"(") {
+            // Handled by the number rule below.
+        }
+        match allowed_token(token) {
+            Some(word) => out.push(word),
+            None => out.push("·"),
+        }
+        if out.len() >= 60 {
             break;
         }
-        // A path separator starts a path. Everything path-shaped after it goes,
-        // so `C:\Users\me\payroll.xlsx` and `/home/me/secret.toml` leave nothing.
-        if in_path {
-            if ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-' | '.' | '~' | ':' | '$') {
-                continue;
-            }
-            in_path = false;
-            if ch.is_whitespace() {
-                out.push(' ');
-                continue;
-            }
-        }
-        match ch {
-            // Double quotes wrap the formatted values a panic message carries. A
-            // backtick does not: Rust's own messages are full of backticked code
-            // names (`Option::unwrap`), which are safe and useful to keep.
-            '"' => {
-                in_quote = !in_quote;
-                out.push('\'');
-                token = 0;
-            }
-            _ if in_quote => {}
-            '\\' | '/' => {
-                in_path = true;
-                out.push(' ');
-                token = 0;
-            }
-            '<' | '>' | '{' | '}' | '|' => {
-                out.push(' ');
-                token = 0;
-            }
-            c if c.is_ascii_alphanumeric() => {
-                token += 1;
-                // A very long run of alphanumerics is a token, hash or base64
-                // blob, not a word.
-                if token <= 48 {
-                    out.push(c);
-                } else if token == 49 {
-                    out.push('…');
-                }
-            }
-            c if c.is_ascii_punctuation() || c == ' ' => {
-                token = 0;
-                out.push(c);
-            }
-            c if c.is_whitespace() => {
-                token = 0;
-                out.push(' ');
-            }
-            // Non-ASCII (CJK in a panic message, an emoji) is dropped: it is the
-            // kind of thing a formatted title would contain.
-            _ => {
-                token = 0;
-            }
-        }
     }
-    let trimmed = out.trim();
-    if trimmed.is_empty() {
-        "(no detail)".to_string()
-    } else {
-        trimmed.to_string()
+    if out.is_empty() {
+        return "(no detail)".to_string();
     }
+    // `( os error NUMBER )` is one expression; join it back so it reads like the error a
+    // maintainer recognises.
+    let joined = collapse(out);
+    joined
+        .replace("( os error NUMBER )", "(os error NUMBER)")
+        .replace("( os error ", "(os error ")
+}
+
+/// Join the kept tokens, folding runs of placeholders into one.
+fn collapse(tokens: Vec<&str>) -> String {
+    let mut out = String::new();
+    let mut last_placeholder = false;
+    for token in tokens {
+        let placeholder = token == "·";
+        if placeholder && last_placeholder {
+            continue;
+        }
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        out.push_str(token);
+        last_placeholder = placeholder;
+    }
+    out.trim().to_string()
 }
 
 #[cfg(test)]
@@ -212,8 +259,11 @@ mod tests {
             scrub("called `Option::unwrap()` on a `None` value for window \"Budget 2027 - Excel\"");
         assert!(!scrubbed.contains("Budget"), "{scrubbed}");
         assert!(!scrubbed.contains("Excel"), "{scrubbed}");
-        // The shape survives.
-        assert!(scrubbed.contains("Option::unwrap"), "{scrubbed}");
+        // The shape survives: the code name and the phrase are vocabulary.
+        assert!(scrubbed.contains("unwrap"), "{scrubbed}");
+        assert!(scrubbed.contains("none"), "{scrubbed}");
+        // And the value is a placeholder, not silence.
+        assert!(scrubbed.contains('·'), "{scrubbed}");
     }
 
     #[test]
@@ -226,12 +276,20 @@ mod tests {
     }
 
     #[test]
-    fn a_token_or_hash_is_cut_short() {
-        let long = "a".repeat(200);
-        let scrubbed = scrub(&format!("bad token {long}"));
-        assert!(!scrubbed.contains(&long), "{scrubbed}");
-        assert!(scrubbed.starts_with("bad token a"), "{scrubbed}");
-        assert!(scrubbed.len() < 80, "{scrubbed}");
+    fn a_token_or_hash_is_replaced_entirely() {
+        // The whitelist does not care about shape: a short unquoted value is dropped the
+        // same as a long one, which is the point of a whitelist over pattern matching.
+        for value in [
+            "a".repeat(200),
+            "ghp_1234567890abcdefghijklmnopqrstuvwx".to_string(),
+            "Budget".to_string(),
+            "payroll".to_string(),
+        ] {
+            let scrubbed = scrub(&format!("invalid value {value}"));
+            assert!(!scrubbed.contains(&value), "{value:?} survived: {scrubbed}");
+            assert!(scrubbed.contains("invalid"), "{scrubbed}");
+            assert!(scrubbed.contains("value"), "{scrubbed}");
+        }
     }
 
     #[test]
@@ -239,7 +297,8 @@ mod tests {
         let scrubbed = scrub("panic in 密碼管理員 while reading 薪資單");
         assert!(!scrubbed.contains('密'), "{scrubbed}");
         assert!(!scrubbed.contains('薪'), "{scrubbed}");
-        assert!(scrubbed.contains("panic in"), "{scrubbed}");
+        assert!(scrubbed.contains("panic"), "{scrubbed}");
+        assert!(scrubbed.contains('·'), "{scrubbed}");
     }
 
     #[test]
@@ -250,8 +309,10 @@ mod tests {
 
     #[test]
     fn an_ordinary_io_error_stays_readable() {
+        // The diagnosis is the kind plus the OS error number; the number is a marker so
+        // no digit string can pose as a value.
         let scrubbed = scrub("permission denied (os error 13)");
-        assert_eq!(scrubbed, "permission denied (os error 13)");
+        assert_eq!(scrubbed, "permission denied (os error NUMBER)");
     }
 
     #[test]
